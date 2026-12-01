@@ -21,7 +21,9 @@ import { useRouter } from 'expo-router';
 import { useColors } from '@/hooks/use-colors';
 import { useFocusEffect } from 'expo-router';
 import { ScreenContainer } from '@/components/screen-container';
+import { ExpenseItem } from '@/components/expense-item';
 import { ExpenseModal } from '@/components/expense-modal';
+import { useCategories } from '@/hooks/use-categories';
 import { useExpenses } from '@/hooks/use-expenses';
 import { useAuthContext } from '@/lib/auth-context';
 import { CATEGORY_LABELS, CATEGORY_COLORS, Expense } from '@/types/expense';
@@ -293,6 +295,9 @@ export default function HomeScreen() {
   const [bankReceivedInput, setBankReceivedInput] = useState('');
   const [bankBalanceTarget, setBankBalanceTarget] = useState<{ id: number; name: string; debitBalance: number | null; creditLimit: number | null } | null>(null);
   const [unbankedModalVisible, setUnbankedModalVisible] = useState(false);
+  const [currentMonthExpanded, setCurrentMonthExpanded] = useState(false);
+  const [savingPayment, setSavingPayment] = useState(false);
+  const savingPaymentRef = useRef(false);
   const [nextMonthModalVisible, setNextMonthModalVisible] = useState(false);
   const [editExpenseVisible, setEditExpenseVisible] = useState(false);
   const [selectedExpense, setSelectedExpense] = useState<Expense | undefined>();
@@ -359,7 +364,23 @@ export default function HomeScreen() {
     showToast('Ordem salva!');
   }
 
-  const { expenses, loading, updateExpense, deleteExpense, moveExpenseToNextMonth, generateRemainingInstallments } = useExpenses(currentMonth);
+  const { expenses, loading, totalExpenses, updateExpense, deleteExpense, moveExpenseToNextMonth, generateRemainingInstallments } = useExpenses(currentMonth);
+  const { colorMap, labelMap, iconMap } = useCategories();
+  const paidExpenseCount = expenses.filter(expense => expense.paid).length;
+
+  const handleTogglePaid = async (expense: Expense) => {
+    if (savingPaymentRef.current) return;
+    savingPaymentRef.current = true;
+    setSavingPayment(true);
+    try {
+      await updateExpense(expense.id, { paid: !expense.paid });
+    } catch {
+      showToast('Erro ao atualizar o pagamento. Tente novamente.', 'error');
+    } finally {
+      savingPaymentRef.current = false;
+      setSavingPayment(false);
+    }
+  };
 
   const nextMonth = useMemo(() => addMonths(currentMonth, 1), [currentMonth]);
   const { data: nextMonthExpenses = [] } = trpc.expense.getByMonth.useQuery({ month: nextMonth });
@@ -433,6 +454,82 @@ export default function HomeScreen() {
     return result;
   }, [expenses]);
 
+  const monthlyExpenseCards = (
+    <View style={{ gap: 12 }}>
+      <View style={{ backgroundColor: colors.surface, borderRadius: 20 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: currentMonthExpanded }}
+          onPress={() => setCurrentMonthExpanded(expanded => !expanded)}
+          style={({ pressed }) => [{
+            opacity: pressed ? 0.85 : 1,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+            padding: 20,
+          }]}
+        >
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+              Despesas do mês atual
+            </Text>
+            <Text style={{ fontSize: 12, color: colors.muted }}>
+              {getMonthName(currentMonth)} · {paidExpenseCount} de {expenses.length} pagas
+            </Text>
+            <Text style={{ fontSize: 24, fontWeight: '900', color: colors.foreground, letterSpacing: -0.5, marginTop: 2 }}>
+              R$ {fmt(totalExpenses)}
+            </Text>
+          </View>
+          <MaterialIcons name={currentMonthExpanded ? 'expand-less' : 'expand-more'} size={24} color={colors.tint} />
+        </Pressable>
+        {currentMonthExpanded && (
+          <View style={{ paddingHorizontal: 12, paddingBottom: 12 }}>
+            {expenses.length === 0 ? (
+              <Text style={{ color: colors.muted, paddingHorizontal: 8, paddingBottom: 8 }}>
+                Nenhuma despesa cadastrada neste mês.
+              </Text>
+            ) : (
+              expenses.map(expense => (
+                <ExpenseItem
+                  key={expense.id}
+                  expense={expense}
+                  colorMap={colorMap}
+                  labelMap={labelMap}
+                  iconMap={iconMap}
+                  onPress={expenseToEdit => {
+                    if (savingPaymentRef.current) return;
+                    setSelectedExpense(expenseToEdit);
+                    setEditExpenseVisible(true);
+                  }}
+                  onTogglePaid={handleTogglePaid}
+                  togglePaidDisabled={savingPayment}
+                />
+              ))
+            )}
+          </View>
+        )}
+      </View>
+
+      {/* ── Próximo Mês ── */}
+      {nextMonthExpenses.length > 0 && (
+        <Pressable accessibilityRole="button" onPress={() => setNextMonthModalVisible(true)} style={({ pressed }) => [{ opacity: pressed ? 0.85 : 1 }]}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: 20, padding: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 2 }}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>Despesas do próximo mês</Text>
+              <Text style={{ fontSize: 10, color: colors.muted }}>{getMonthName(nextMonth)} · {nextMonthExpenses.length} {nextMonthExpenses.length === 1 ? 'despesa' : 'despesas'}</Text>
+              <Text style={{ fontSize: 24, fontWeight: '900', color: '#EF4444', letterSpacing: -0.5, marginTop: 2 }}>
+                R$ {fmt(nextMonthTotal)}
+              </Text>
+            </View>
+            <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#EF444415', alignItems: 'center', justifyContent: 'center' }}>
+              <MaterialIcons name="calendar-today" size={22} color="#EF4444" />
+            </View>
+          </View>
+        </Pressable>
+      )}
+    </View>
+  );
+
   return (
     <ScreenContainer className="p-0">
       <ScrollView
@@ -484,17 +581,20 @@ export default function HomeScreen() {
           {loading ? (
             <ActivityIndicator color={colors.tint} style={{ marginTop: 40 }} />
           ) : allBanks.length === 0 ? (
-            <View style={{ alignItems: 'center', paddingTop: 56, paddingHorizontal: 24, gap: 14 }}>
-              <View style={{ width: 80, height: 80, borderRadius: 28, backgroundColor: '#0a7ea412', alignItems: 'center', justifyContent: 'center' }}>
-                <MaterialIcons name="account-balance" size={38} color="#0a7ea4" />
+            <>
+              {monthlyExpenseCards}
+              <View style={{ alignItems: 'center', paddingTop: 56, paddingHorizontal: 24, gap: 14 }}>
+                <View style={{ width: 80, height: 80, borderRadius: 28, backgroundColor: '#0a7ea412', alignItems: 'center', justifyContent: 'center' }}>
+                  <MaterialIcons name="account-balance" size={38} color="#0a7ea4" />
+                </View>
+                <Text style={{ fontSize: 18, fontWeight: '700', color: colors.foreground, textAlign: 'center', letterSpacing: -0.3 }}>Nenhuma conta cadastrada</Text>
+                <Text style={{ fontSize: 13, color: colors.muted, textAlign: 'center', lineHeight: 20, maxWidth: 280 }}>Adicione uma conta ou cartão para visualizar seu painel financeiro.</Text>
+                <Pressable onPress={() => router.navigate('/(tabs)/banks')} style={({ pressed }) => [{ opacity: pressed ? 0.85 : 1, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0a7ea4', paddingHorizontal: 22, paddingVertical: 13, borderRadius: 14, marginTop: 4 }]}>
+                  <MaterialIcons name="add" size={18} color="#fff" />
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>Adicionar conta</Text>
+                </Pressable>
               </View>
-              <Text style={{ fontSize: 18, fontWeight: '700', color: colors.foreground, textAlign: 'center', letterSpacing: -0.3 }}>Nenhuma conta cadastrada</Text>
-              <Text style={{ fontSize: 13, color: colors.muted, textAlign: 'center', lineHeight: 20, maxWidth: 280 }}>Adicione uma conta ou cartão para visualizar seu painel financeiro.</Text>
-              <Pressable onPress={() => router.navigate('/(tabs)/banks')} style={({ pressed }) => [{ opacity: pressed ? 0.85 : 1, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0a7ea4', paddingHorizontal: 22, paddingVertical: 13, borderRadius: 14, marginTop: 4 }]}>
-                <MaterialIcons name="add" size={18} color="#fff" />
-                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>Adicionar conta</Text>
-              </Pressable>
-            </View>
+            </>
           ) : (() => {
             const banks = (orderedBanks.length > 0 ? orderedBanks : allBanks).filter(b => b.id != null);
             const creditCards = banks.filter(b => {
@@ -564,23 +664,7 @@ export default function HomeScreen() {
                 {/* ── Ad Banner ── */}
                 {!isPremium && <AdBanner />}
 
-                {/* ── Próximo Mês ── */}
-                {nextMonthExpenses.length > 0 && (
-                  <Pressable onPress={() => setNextMonthModalVisible(true)} style={({ pressed }) => [{ opacity: pressed ? 0.85 : 1 }]}>
-                    <View style={{ backgroundColor: colors.surface, borderRadius: 20, padding: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 2 }}>
-                      <View style={{ gap: 4 }}>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>Despesas do próximo mês</Text>
-                        <Text style={{ fontSize: 10, color: colors.muted }}>{getMonthName(nextMonth)} · {nextMonthExpenses.length} {nextMonthExpenses.length === 1 ? 'despesa' : 'despesas'}</Text>
-                        <Text style={{ fontSize: 24, fontWeight: '900', color: '#EF4444', letterSpacing: -0.5, marginTop: 2 }}>
-                          R$ {fmt(nextMonthTotal)}
-                        </Text>
-                      </View>
-                      <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#EF444415', alignItems: 'center', justifyContent: 'center' }}>
-                        <MaterialIcons name="calendar-today" size={22} color="#EF4444" />
-                      </View>
-                    </View>
-                  </Pressable>
-                )}
+                {monthlyExpenseCards}
 
                 {/* ── Cartões de Crédito ── */}
                 {creditCards.length > 0 && (
@@ -893,7 +977,7 @@ export default function HomeScreen() {
         }}
       />
 
-      {/* ExpenseModal para editar despesas sem banco */}
+      {/* ExpenseModal para editar despesas do mês atual */}
       <ExpenseModal
         visible={editExpenseVisible}
         expense={selectedExpense}

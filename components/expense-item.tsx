@@ -25,13 +25,23 @@ interface ExpenseItemProps {
   expense: Expense;
   onPress: (expense: Expense) => void;
   onTogglePaid?: (expense: Expense) => void;
+  togglePaidDisabled?: boolean;
   colorMap?: Record<string, string>;
   labelMap?: Record<string, string>;
   iconMap?: Record<string, string>;
   hideBankLabel?: boolean;
 }
 
-export function ExpenseItem({ expense, onPress, onTogglePaid, colorMap, labelMap, iconMap, hideBankLabel }: ExpenseItemProps) {
+export function ExpenseItem({
+  expense,
+  onPress,
+  onTogglePaid,
+  togglePaidDisabled,
+  colorMap,
+  labelMap,
+  iconMap,
+  hideBankLabel,
+}: ExpenseItemProps) {
   const categoryColor = (colorMap?.[expense.category] ?? CATEGORY_COLORS[expense.category]) || '#6B7280';
   const categoryLabel = (labelMap?.[expense.category] ?? CATEGORY_LABELS[expense.category]) || expense.category;
   const icon = ((iconMap?.[expense.category] ?? CATEGORY_ICONS[expense.category]) ?? 'category') as React.ComponentProps<typeof MaterialIcons>['name'];
@@ -134,9 +144,16 @@ export function ExpenseItem({ expense, onPress, onTogglePaid, colorMap, labelMap
           </Text>
           {onTogglePaid && (
             <Pressable
-              onPress={() => onTogglePaid(expense)}
+              accessibilityRole="checkbox"
+              accessibilityLabel={`${expense.name} paga`}
+              accessibilityState={{ checked: Boolean(expense.paid), disabled: togglePaidDisabled }}
+              disabled={togglePaidDisabled}
+              onPress={event => {
+                event.stopPropagation();
+                onTogglePaid(expense);
+              }}
               hitSlop={10}
-              style={({ pressed }) => [{ opacity: pressed ? 0.6 : 1 }]}
+              style={({ pressed }) => [{ opacity: pressed || togglePaidDisabled ? 0.6 : 1 }]}
             >
               <View
                 style={{
