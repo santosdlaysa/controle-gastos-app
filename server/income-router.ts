@@ -58,7 +58,7 @@ async function syncGrossNet(tx: DbTx, userId: number): Promise<void> {
 
 /** Conta de destino: precisa ser do usuário e não pode ser cartão de crédito. */
 async function assertDepositBank(db: Db | DbTx, bankId: number, userId: number): Promise<void> {
-  await assertOwned(db, banks, bankId, userId, "Conta");
+  await assertOwned(db, banks, bankId, userId, "Conta não encontrada");
   const [bank] = await db.select({ isCredit: banks.isCredit }).from(banks).where(eq(banks.id, bankId)).limit(1);
   if (bank?.isCredit) throw badRequest("Escolha uma conta (não um cartão de crédito) para receber o valor");
 }
@@ -189,28 +189,40 @@ export const incomeRouter = router({
   upsertDeduction: protectedProcedure.input(deductionInput).mutation(async ({ ctx, input }) => {
     const db = await requireDb();
     const userId = ctx.user.id;
-    let endMonth = input.endMonth ?? null;
-    if (input.installmentTotal) endMonth = deductionEndMonth(input.startMonth, input.installmentTotal);
-    // Encerrado sem data: vale até o mês passado (os meses anteriores continuam no histórico)
-    if (input.status === "ended" && endMonth == null) {
-      const last = addMonths(currentMonth(), -1);
-      endMonth = last < input.startMonth ? input.startMonth : last;
-    }
-    if (endMonth != null && endMonth < input.startMonth) {
-      throw badRequest("O término não pode ser antes do início");
-    }
-    const values = {
-      description: input.description,
-      nature: input.nature,
-      amount: centsToDecimal(input.amountCents),
-      startMonth: input.startMonth,
-      endMonth,
-      installmentTotal: input.installmentTotal ?? null,
-      status: input.status,
-      notes: input.notes ?? null,
-    };
-
     const row = await db.transaction(async (tx) => {
+      const [existing] = input.id
+        ? await tx
+            .select({ status: payrollDeductions.status, endMonth: payrollDeductions.endMonth })
+            .from(payrollDeductions)
+            .where(and(eq(payrollDeductions.id, input.id), eq(payrollDeductions.userId, userId)))
+            .limit(1)
+        : [];
+      if (input.id && !existing) throw new TRPCError({ code: "NOT_FOUND", message: "Desconto não encontrado" });
+
+      let endMonth = input.endMonth ?? null;
+      if (input.installmentTotal) endMonth = deductionEndMonth(input.startMonth, input.installmentTotal);
+      // Encerrado: vale no máximo até o mês passado (ou até o término já gravado,
+      // se ele já estava encerrado). Os meses anteriores continuam no histórico.
+      // Vale também com nº de parcelas: quitar antes do fim encerra o desconto.
+      if (input.status === "ended" && (endMonth == null || input.installmentTotal)) {
+        const last = existing?.status === "ended" && existing.endMonth ? existing.endMonth : addMonths(currentMonth(), -1);
+        const cap = last < input.startMonth ? input.startMonth : last;
+        if (endMonth == null || endMonth > cap) endMonth = cap;
+      }
+      if (endMonth != null && endMonth < input.startMonth) {
+        throw badRequest("O término não pode ser antes do início");
+      }
+      const values = {
+        description: input.description,
+        nature: input.nature,
+        amount: centsToDecimal(input.amountCents),
+        startMonth: input.startMonth,
+        endMonth,
+        installmentTotal: input.installmentTotal ?? null,
+        status: input.status,
+        notes: input.notes ?? null,
+      };
+
       let saved;
       if (input.id) {
         [saved] = await tx
@@ -335,6 +347,19 @@ export const incomeRouter = router({
     if ((existing.kind === "recurring") !== recurring) {
       throw badRequest("Não é possível trocar uma receita recorrente por avulsa (ou o contrário). Exclua e cadastre de novo.");
     }
+    if (recurring) {
+      // Recebimentos fora da nova vigência sumiriam da tela, com o saldo ainda somado
+      const receipts = await db
+        .select({ competence: revenueReceipts.competence })
+        .from(revenueReceipts)
+        .where(and(eq(revenueReceipts.revenueId, input.id), eq(revenueReceipts.userId, userId)));
+      const outside = receipts.some(
+        (r) => r.competence < shape.startMonth! || (shape.endMonth != null && r.competence > shape.endMonth),
+      );
+      if (outside) {
+        throw badRequest("Há recebimentos fora do novo período. Desfaça esses recebimentos antes de mudar o início ou o término.");
+      }
+    }
     const [row] = await db
       .update(revenues)
       .set({ ...values, updatedAt: new Date() })
@@ -394,13 +419,22 @@ export const incomeRouter = router({
           .select()
           .from(revenues)
           .where(and(eq(revenues.id, input.revenueId), eq(revenues.userId, userId)))
-          .limit(1);
+          .limit(1)
+          // Trava a receita: dois pedidos simultâneos não somam (nem estornam) o saldo duas vezes
+          .for("update");
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Receita não encontrada" });
         const rev = toRevenue(row);
 
         let applied = false;
         const applyBalance = async () => {
           if (!input.adjustBalance || rev.isRestricted || rev.bankId == null) return null;
+          // A conta pode ter virado cartão de crédito depois do cadastro da receita
+          const [bank] = await tx
+            .select({ isCredit: banks.isCredit })
+            .from(banks)
+            .where(and(eq(banks.id, rev.bankId), eq(banks.userId, userId)))
+            .limit(1);
+          if (!bank || bank.isCredit) return null;
           applied = await adjustDebitBalanceById(tx, userId, rev.bankId, input.amountCents);
           return applied ? rev.bankId : null;
         };
@@ -459,7 +493,9 @@ export const incomeRouter = router({
           .select()
           .from(revenues)
           .where(and(eq(revenues.id, input.revenueId), eq(revenues.userId, userId)))
-          .limit(1);
+          .limit(1)
+          // Trava a receita: dois pedidos simultâneos não somam (nem estornam) o saldo duas vezes
+          .for("update");
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Receita não encontrada" });
         const notReceived = () => new TRPCError({ code: "NOT_FOUND", message: "Recebimento não encontrado" });
 

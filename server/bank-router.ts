@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { eq, and, asc, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
-import { banks } from "../drizzle/schema";
+import { banks, incomes, revenues } from "../drizzle/schema";
 import { centsToDecimal, toCents, toDecimal } from "../shared/money";
 import { getDb } from "./db";
 
@@ -65,9 +65,23 @@ export const bankRouter = router({
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db) throw new Error("DB unavailable");
-      await db
-        .delete(banks)
-        .where(and(eq(banks.id, input.id), eq(banks.userId, ctx.user.id)));
+      const userId = ctx.user.id;
+      await db.transaction(async (tx) => {
+        const deleted = await tx
+          .delete(banks)
+          .where(and(eq(banks.id, input.id), eq(banks.userId, userId)))
+          .returning({ id: banks.id });
+        if (deleted.length === 0) return;
+        // A renda deixa de apontar para a conta excluída (senão o perfil não salva mais)
+        await tx
+          .update(incomes)
+          .set({ salaryBankId: null })
+          .where(and(eq(incomes.userId, userId), eq(incomes.salaryBankId, input.id)));
+        await tx
+          .update(revenues)
+          .set({ bankId: null })
+          .where(and(eq(revenues.userId, userId), eq(revenues.bankId, input.id)));
+      });
       return { ok: true };
     }),
 

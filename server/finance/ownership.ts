@@ -15,12 +15,12 @@ export async function assertOwned(
   table: OwnedTable,
   id: number,
   userId: number,
-  label = "Registro",
+  notFoundMessage = "Registro não encontrado",
 ): Promise<void> {
   const rows = await (db as Db)
     .select({ id: table.id })
     .from(table as PgTable)
     .where(and(eq(table.id, id), eq(table.userId, userId)))
     .limit(1);
-  if (rows.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: `${label} não encontrado` });
+  if (rows.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: notFoundMessage });
 }

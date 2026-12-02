@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { beforeEach, expect, it } from "vitest";
 import type { User } from "../../drizzle/schema";
 import { getDb } from "../../server/db";
-import { todayISO } from "../../shared/competence";
+import { addMonths, todayISO } from "../../shared/competence";
 import { callerFor, createTestUser, describeDb, setupTestDb } from "../helpers/test-db";
 
 const NOW = todayISO().slice(0, 7);
@@ -174,5 +174,64 @@ describeDb("renda detalhada (router income)", () => {
     await expect(api.income.upsertRevenue({ description: "x", kind: "extra", amountCents: 1, competence: NOW, bankId: cardId })).rejects.toThrow(
       /cartão/,
     );
+  });
+  it("encerrar consignado parcelado antes do fim (quitação) tira o desconto dos meses seguintes", async () => {
+    await api.income.updateProfile({ salaryMode: "gross", grossSalaryCents: 500_000 });
+    const start = addMonths(NOW, -3);
+    const d = await api.income.upsertDeduction({ description: "Consignado", nature: "consignado", amountCents: 40_000, startMonth: start, installmentTotal: 48 });
+    expect((await api.income.getSummary({ month: NOW })).netSalaryCents).toBe(460_000);
+
+    const input = { id: d.id, description: "Consignado", nature: "consignado" as const, amountCents: 40_000, startMonth: start, installmentTotal: 48, status: "ended" as const };
+    const ended = await api.income.upsertDeduction(input);
+    const last = addMonths(NOW, -1);
+    expect(ended.endMonth).toBe(last);
+    expect((await api.income.getSummary({ month: NOW })).netSalaryCents).toBe(500_000);
+    expect((await api.income.getSummary({ month: last })).netSalaryCents).toBe(460_000);
+    expect((await api.income.get())?.salary).toBe("5000.00");
+    // salvar de novo (mesmas parcelas) não estende o término já gravado
+    expect((await api.income.upsertDeduction(input)).endMonth).toBe(last);
+  });
+
+  it("dois recebimentos simultâneos da mesma receita extra somam ao saldo uma vez só", async () => {
+    const r = await api.income.upsertRevenue({ description: "Freela", kind: "extra", amountCents: 50_000, bankId, competence: NOW });
+    const mark = () => api.income.markReceived({ revenueId: r.id, receivedDate: `${NOW}-05`, amountCents: 50_000, adjustBalance: true });
+    const results = await Promise.allSettled([mark(), mark(), mark()]);
+    expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(await balance()).toBe("1500.00");
+
+    const undo = () => api.income.unmarkReceived({ revenueId: r.id });
+    const undone = await Promise.allSettled([undo(), undo()]);
+    expect(undone.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(await balance()).toBe("1000.00");
+  });
+
+  it("conta que virou cartão de crédito não recebe o valor", async () => {
+    const r = await api.income.upsertRevenue({ description: "Freela", kind: "extra", amountCents: 10_000, bankId, competence: NOW });
+    await api.bank.updateLimits({ id: bankId, isCredit: true });
+    const res = await api.income.markReceived({ revenueId: r.id, receivedDate: `${NOW}-05`, amountCents: 10_000, adjustBalance: true });
+    expect(res.balanceApplied).toBe(false);
+    expect(await balance()).toBe("1000.00");
+  });
+
+  it("excluir a conta limpa a conta do salário e das receitas", async () => {
+    await api.income.updateProfile({ netCents: 300_000, salaryBankId: bankId });
+    const r = await api.income.upsertRevenue({ description: "Aluguel", kind: "recurring", amountCents: 100, startMonth: NOW, bankId });
+    await api.bank.delete({ id: bankId });
+    expect((await api.income.get())?.salaryBankId).toBeNull();
+    expect((await api.income.listRevenues()).find((x) => x.id === r.id)?.bankId).toBeNull();
+    await api.income.updateProfile({ netCents: 310_000, salaryDay: 5 });
+    await expect(api.income.updateProfile({ salaryBankId: bankId })).rejects.toThrow("Conta não encontrada");
+  });
+
+  it("não muda a vigência de receita recorrente deixando recebimentos de fora", async () => {
+    const base = { description: "Aluguel", kind: "recurring" as const, amountCents: 100_000, bankId };
+    const r = await api.income.upsertRevenue({ ...base, startMonth: addMonths(NOW, -2) });
+    await api.income.markReceived({ revenueId: r.id, competence: NOW, receivedDate: `${NOW}-10`, amountCents: 100_000, adjustBalance: true });
+    await expect(api.income.upsertRevenue({ id: r.id, ...base, startMonth: addMonths(NOW, 1) })).rejects.toThrow(/fora do novo período/);
+    await expect(api.income.upsertRevenue({ id: r.id, ...base, startMonth: addMonths(NOW, -2), endMonth: addMonths(NOW, -1) })).rejects.toThrow(
+      /fora do novo período/,
+    );
+    await api.income.upsertRevenue({ id: r.id, ...base, startMonth: NOW, endMonth: NOW });
+    expect(await balance()).toBe("2000.00");
   });
 });

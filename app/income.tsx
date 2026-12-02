@@ -274,6 +274,14 @@ type RevenueItem = IncomeApi['revenues'][number];
 type Occurrence = NonNullable<IncomeApi['summary']>['revenues'][number];
 type BankOption = { id: number; name: string };
 
+/**
+ * Conta escolhida que ainda pode receber valores. Uma conta excluída ou que
+ * virou cartão de crédito sai da lista e passa a ser "Nenhuma" ao salvar
+ * (senão o servidor recusa). Com a lista ainda carregando, mantém o valor.
+ */
+const validBankId = (banks: BankOption[] | null, id: number | null) =>
+  banks && id != null && !banks.some((b) => b.id === id) ? null : id;
+
 function BankChips({ banks, value, onChange }: { banks: BankOption[]; value: number | null; onChange: (id: number | null) => void }) {
   const options = [{ key: 'none', label: 'Nenhuma' }, ...banks.map((b) => ({ key: String(b.id), label: b.name }))];
   return <Chips options={options} value={value == null ? 'none' : String(value)} onChange={(k) => onChange(k === 'none' ? null : parseInt(k, 10))} />;
@@ -377,8 +385,8 @@ function DeductionSheet({ deduction, month, onClose, api, onDone }: {
 
 // ─── Modal: receita ──────────────────────────────────────────────────────────
 
-function RevenueSheet({ revenue, recurring, month, banks, onClose, api, onDone }: {
-  revenue: RevenueItem | null; recurring: boolean; month: string; banks: BankOption[]; onClose: () => void; api: IncomeApi; onDone: (msg: string) => void;
+function RevenueSheet({ revenue, recurring, month, banks, banksReady, onClose, api, onDone }: {
+  revenue: RevenueItem | null; recurring: boolean; month: string; banks: BankOption[]; banksReady: boolean; onClose: () => void; api: IncomeApi; onDone: (msg: string) => void;
 }) {
   const colors = useColors();
   const initialDay = recurring ? revenue?.dayOfMonth : revenue?.expectedDate ? parseInt(revenue.expectedDate.slice(8, 10), 10) : null;
@@ -403,7 +411,7 @@ function RevenueSheet({ revenue, recurring, month, banks, onClose, api, onDone }
     if (!description.trim()) return setError('Informe a descrição da receita.');
     if (amountCents == null || amountCents <= 0) return setError('Informe um valor válido, como 1.500,00.');
     if (dayNum === undefined) return setError('O dia deve estar entre 1 e 31.');
-    const common = { id: revenue?.id, description: description.trim(), amountCents, bankId, isEstimate, isRestricted };
+    const common = { id: revenue?.id, description: description.trim(), amountCents, bankId: validBankId(banksReady ? banks : null, bankId), isEstimate, isRestricted };
     try {
       await api.upsertRevenue.mutateAsync(
         recurring
@@ -541,8 +549,8 @@ function ReceiveSheet({ occurrence, bankName, onClose, api, onDone }: {
 
 // ─── Card: salário e benefícios ──────────────────────────────────────────────
 
-function SalaryCard({ profile, banks, api, showToast }: {
-  profile: IncomeApi['profile']; banks: BankOption[]; api: IncomeApi; showToast: (msg: string, type?: 'error') => void;
+function SalaryCard({ profile, banks, banksReady, api, showToast }: {
+  profile: IncomeApi['profile']; banks: BankOption[]; banksReady: boolean; api: IncomeApi; showToast: (msg: string, type?: 'error') => void;
 }) {
   const colors = useColors();
   const initialMode = profile?.salaryMode === 'gross' ? 'gross' : 'net';
@@ -575,7 +583,7 @@ function SalaryCard({ profile, banks, api, showToast }: {
         otherCents,
         salaryDay: sDay,
         benefitDay: bDay,
-        salaryBankId,
+        salaryBankId: validBankId(banksReady ? banks : null, salaryBankId),
       });
       showToast('Renda salva!');
     } catch (e: any) {
@@ -759,7 +767,7 @@ export default function IncomeScreen() {
 
         {/* ── Salário ── */}
         {!api.loading && (
-          <SalaryCard key={profile ? String(profile.updatedAt) : 'novo'} profile={profile} banks={depositBanks} api={api} showToast={showToast} />
+          <SalaryCard key={profile ? String(profile.updatedAt) : 'novo'} profile={profile} banks={depositBanks} banksReady={banksQuery.isSuccess} api={api} showToast={showToast} />
         )}
 
         {/* ── Descontos em folha ── */}
@@ -882,6 +890,7 @@ export default function IncomeScreen() {
           recurring={revenueSheet.item ? revenueSheet.item.kind === 'recurring' : revenueTab === 'recurring'}
           month={month}
           banks={depositBanks}
+          banksReady={banksQuery.isSuccess}
           onClose={() => setRevenueSheet(null)}
           api={api}
           onDone={showToast}
