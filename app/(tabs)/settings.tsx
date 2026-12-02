@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import {
   ScrollView,
   Text,
@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScreenContainer } from '@/components/screen-container';
-import { useExpenses } from '@/hooks/use-expenses';
+import { useBudget } from '@/hooks/use-budget';
 import { CATEGORY_LABELS, CATEGORY_COLORS } from '@/types/expense';
 import { useCategories } from '@/hooks/use-categories';
 import { useAuthContext } from '@/lib/auth-context';
@@ -27,12 +27,18 @@ import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { usePurchases } from '@/hooks/use-purchases';
-import { formatBRL, fromCents, parseBRL, toMoneyInput } from '@/shared/money';
+import { formatBRL, fromCents, parseBRLCents, toCents, toMoneyInput } from '@/shared/money';
 
 const getCurrentMonth = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
+
+/** Centavos → texto do campo ("1500,50"); 0 explícito aparece como "0". */
+const centsInput = (cents: number | null | undefined) =>
+  cents == null ? '' : cents === 0 ? '0' : toMoneyInput(fromCents(cents));
+
+type BudgetMode = 'default' | 'month';
 
 const CATEGORY_ICONS: Record<string, React.ComponentProps<typeof MaterialIcons>['name']> = {
   transporte: 'directions-car',
@@ -82,6 +88,7 @@ function InputRow({
   value,
   onChangeText,
   placeholder,
+  hint,
 }: {
   icon: React.ComponentProps<typeof MaterialIcons>['name'];
   iconColor: string;
@@ -89,6 +96,7 @@ function InputRow({
   value: string;
   onChangeText: (v: string) => void;
   placeholder?: string;
+  hint?: string;
 }) {
   const colors = useColors();
   return (
@@ -96,7 +104,10 @@ function InputRow({
       <View style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: iconColor + '20', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
         <MaterialIcons name={icon} size={17} color={iconColor} />
       </View>
-      <Text style={{ flex: 1, fontSize: 15, color: colors.foreground }}>{label}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={{ fontSize: 15, color: colors.foreground }}>{label}</Text>
+        {!!hint && <Text style={{ fontSize: 11, color: colors.muted, marginTop: 1 }}>{hint}</Text>}
+      </View>
       <TextInput
         value={value}
         onChangeText={onChangeText}
@@ -113,7 +124,7 @@ function InputRow({
 
 export default function SettingsScreen() {
   const month = getCurrentMonth();
-  const { budget, categoryBudgets, updateBudget, updateCategoryBudgets } = useExpenses(month);
+  const { monthBudget, defaults, updateDefaults, updateMonth } = useBudget(month, { status: false, editor: true });
   const incomeSummary = trpc.income.getSummary.useQuery({ month });
   const { logout, user, applyLogin } = useAuthContext();
   const { colorScheme, setColorScheme } = useThemeContext();
@@ -157,51 +168,79 @@ export default function SettingsScreen() {
     }
   };
 
-  const [monthlyBudget, setMonthlyBudget] = useState('');
+  // ─── Orçamento: padrão (todo mês) x ajuste deste mês ──────────────────────
+  const [budgetMode, setBudgetMode] = useState<BudgetMode>('default');
   const [catOpen, setCatOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [categoryBudgetInputs, setCategoryBudgetInputs] = useState<Record<string, string>>({});
+  /** Só o que o usuário digitou; o resto vem do servidor (sem copiar para o estado). */
+  const [budgetEdits, setBudgetEdits] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    setMonthlyBudget(toMoneyInput(budget));
-    setCategoryBudgetInputs((prev) => {
-      const updated = { ...prev };
-      categories.forEach((cat) => {
-        const value = categoryBudgets?.[cat.name];
-        updated[cat.name] = toMoneyInput(value);
-      });
-      return updated;
-    });
-  }, [budget, categoryBudgets, categories]);
+  const savedBudget = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (budgetMode === 'default') {
+      out.total = centsInput(defaults?.totalBudgetCents);
+      out.variable = centsInput(defaults?.variableBudgetCents);
+      out.margin = defaults?.safetyMarginCents ? centsInput(defaults.safetyMarginCents) : '';
+      for (const c of defaults?.categories ?? []) out[`cat:${c.category}`] = centsInput(c.amountCents);
+    } else {
+      const row = monthBudget?.budget;
+      const total = row?.totalBudget != null ? toCents(row.totalBudget) : 0;
+      out.total = total > 0 ? centsInput(total) : ''; // 0 = não definido
+      out.variable = row?.variableBudget != null ? centsInput(toCents(row.variableBudget)) : '';
+      for (const c of monthBudget?.categoryBudgets ?? []) out[`cat:${c.category}`] = centsInput(toCents(c.amount));
+    }
+    return out;
+  }, [budgetMode, defaults, monthBudget]);
 
-  /** Campo vazio = 0; texto inválido = null (aceita "1.500,50") */
-  const readMoney = (text: string) => (text.trim() ? parseBRL(text) : 0);
+  const budgetValue = (key: string) => budgetEdits[key] ?? savedBudget[key] ?? '';
+  const setBudgetValue = (key: string) => (text: string) => setBudgetEdits((prev) => ({ ...prev, [key]: text }));
+  const switchBudgetMode = (mode: BudgetMode) => {
+    setBudgetMode(mode);
+    setBudgetEdits({});
+  };
+
+  /** No ajuste do mês, o campo vazio mostra o padrão que vai valer. */
+  const defaultHint = (cents: number | null | undefined) =>
+    budgetMode === 'month' ? (cents ? `Padrão: ${formatBRL(fromCents(cents))}` : 'Sem padrão') : undefined;
+  const defaultCategoryCents = (name: string) => defaults?.categories.find((c) => c.category === name)?.amountCents;
+
+  const monthLabel = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1)
+    .toLocaleDateString('pt-BR', { month: 'long' });
 
   const handleSave = async () => {
-    const budgetNum = readMoney(monthlyBudget);
-    const catBudgets: Record<string, number> = {};
-    let invalid = budgetNum == null;
-    categories.forEach((cat) => {
-      const num = readMoney(categoryBudgetInputs[cat.name] ?? '');
-      if (num == null) invalid = true;
-      else if (num > 0) catBudgets[cat.name] = num;
-      else if (num < 0) invalid = true;
-    });
+    /** Campo vazio = null (sem limite / usa o padrão); texto inválido ou negativo = erro. Aceita "1.500,50". */
+    let invalid = false;
+    const read = (key: string): number | null => {
+      const text = budgetValue(key).trim();
+      if (!text) return null;
+      const cents = parseBRLCents(text);
+      if (cents == null || cents < 0) invalid = true;
+      return cents == null || cents < 0 ? null : cents;
+    };
+    const totalBudgetCents = read('total');
+    const variableBudgetCents = read('variable');
+    const safetyMarginCents = read('margin');
+    const cats = categories.map((cat) => ({ category: cat.name, amountCents: read(`cat:${cat.name}`) }));
 
-    if (invalid || budgetNum == null) {
-      Alert.alert('Erro', 'Verifique os valores. Use o formato 1.500,00.');
-      return;
-    }
-    if (budgetNum < 0) {
-      Alert.alert('Erro', 'Os valores não podem ser negativos');
+    if (invalid) {
+      Alert.alert('Erro', 'Verifique os valores. Use o formato 1.500,00 e não use valores negativos.');
       return;
     }
 
     setSaving(true);
     try {
-      await updateBudget(budgetNum);
-      await updateCategoryBudgets(catBudgets);
-      showToast('Configurações salvas!');
+      if (budgetMode === 'default') {
+        await updateDefaults.mutateAsync({
+          totalBudgetCents,
+          variableBudgetCents,
+          safetyMarginCents: safetyMarginCents ?? 0,
+          categories: cats,
+        });
+      } else {
+        await updateMonth.mutateAsync({ month, totalBudgetCents, variableBudgetCents, categories: cats });
+      }
+      setBudgetEdits({});
+      showToast(budgetMode === 'default' ? 'Orçamento padrão salvo!' : `Ajuste de ${monthLabel} salvo!`);
     } catch {
       showToast('Não foi possível salvar. Tente novamente.', 'error');
     } finally {
@@ -477,7 +516,61 @@ export default function SettingsScreen() {
         {/* ── Orçamento ── */}
         <SectionLabel label="Orçamento" />
         <SettingCard>
-          <InputRow icon="pie-chart" iconColor="#0a7ea4" label="Limite mensal" value={monthlyBudget} onChangeText={setMonthlyBudget} placeholder="Ex: 3000,00" />
+          {/* Padrão (todo mês) x ajuste deste mês */}
+          <View style={{ flexDirection: 'row', padding: 6, gap: 6 }}>
+            {([
+              ['default', 'Padrão (todo mês)'],
+              ['month', `Ajuste de ${monthLabel}`],
+            ] as const).map(([mode, label]) => {
+              const active = budgetMode === mode;
+              return (
+                <TouchableOpacity key={mode} onPress={() => switchBudgetMode(mode)} activeOpacity={0.8} style={{ flex: 1 }}>
+                  <View style={{ paddingVertical: 9, borderRadius: 10, alignItems: 'center', backgroundColor: active ? colors.tint : 'transparent' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: active ? '#fff' : colors.muted }}>{label}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 16, paddingBottom: 8 }}>
+            {budgetMode === 'default'
+              ? 'Vale para todos os meses que não tiverem ajuste próprio.'
+              : `Vale só para ${monthLabel}. Deixe em branco para usar o padrão.`}
+          </Text>
+
+          <RowSeparator />
+          <InputRow
+            icon="pie-chart"
+            iconColor="#0a7ea4"
+            label="Limite mensal total"
+            hint={defaultHint(defaults?.totalBudgetCents)}
+            value={budgetValue('total')}
+            onChangeText={setBudgetValue('total')}
+            placeholder="Ex: 3000,00"
+          />
+          <RowSeparator />
+          <InputRow
+            icon="shopping-cart"
+            iconColor="#F59E0B"
+            label="Orçamento de gastos variáveis"
+            hint={defaultHint(defaults?.variableBudgetCents) ?? 'Mercado, lazer, delivery... (fora dos fixos)'}
+            value={budgetValue('variable')}
+            onChangeText={setBudgetValue('variable')}
+            placeholder="Ex: 1200,00"
+          />
+          {budgetMode === 'default' && (
+            <>
+              <RowSeparator />
+              <InputRow
+                icon="shield"
+                iconColor="#22C55E"
+                label="Margem de segurança"
+                hint="Reservada fora do limite seguro de consumo"
+                value={budgetValue('margin')}
+                onChangeText={setBudgetValue('margin')}
+              />
+            </>
+          )}
 
           <RowSeparator />
 
@@ -500,8 +593,9 @@ export default function SettingsScreen() {
                     icon={(CATEGORY_ICONS[cat.name] ?? 'category') as React.ComponentProps<typeof MaterialIcons>['name']}
                     iconColor={cat.color}
                     label={cat.label}
-                    value={categoryBudgetInputs[cat.name] ?? ''}
-                    onChangeText={(text) => setCategoryBudgetInputs((prev) => ({ ...prev, [cat.name]: text }))}
+                    hint={defaultHint(defaultCategoryCents(cat.name))}
+                    value={budgetValue(`cat:${cat.name}`)}
+                    onChangeText={setBudgetValue(`cat:${cat.name}`)}
                   />
                   {i < arr.length - 1 && <RowSeparator />}
                 </View>
@@ -528,7 +622,7 @@ export default function SettingsScreen() {
               : <MaterialIcons name="check" size={20} color="#fff" />
             }
             <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>
-              {saving ? 'Salvando...' : 'Salvar alterações'}
+              {saving ? 'Salvando...' : budgetMode === 'default' ? 'Salvar orçamento padrão' : `Salvar ajuste de ${monthLabel}`}
             </Text>
           </View>
         </TouchableOpacity>

@@ -5,11 +5,13 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScreenContainer } from '@/components/screen-container';
 import { useColors } from '@/hooks/use-colors';
 import { useExpenses } from '@/hooks/use-expenses';
+import { useBudget } from '@/hooks/use-budget';
 import { useCategories } from '@/hooks/use-categories';
 import { CategoryEditModal } from '@/components/category-edit-modal';
 import { AdBanner } from '@/components/ad-banner';
 import { usePurchases } from '@/hooks/use-purchases';
 import { UserCategory } from '@/types/expense';
+import { formatBRL, fromCents } from '@/shared/money';
 
 function addMonths(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number);
@@ -105,6 +107,92 @@ function ProgressBar({ percent }: { percent: number; color: string }) {
   );
 }
 
+// ─── Resumo do orçamento (calculado no servidor) ─────────────────────────────
+
+type BudgetStatus = NonNullable<ReturnType<typeof useBudget>['status']>;
+
+const brl = (cents: number) => formatBRL(fromCents(cents));
+
+const SAFE_BASIS_TEXT: Record<BudgetStatus['safeBasis'], string> = {
+  cash_and_budget: 'Menor valor entre o que resta do orçamento variável e o dinheiro livre do mês.',
+  cash: 'Dinheiro livre do mês: saldo + receitas a receber − contas a pagar − margem.',
+  budget: 'Sem saldo das contas para conferir: usa só o que resta do orçamento variável.',
+  none: 'Defina um orçamento de gastos variáveis ou informe o saldo das contas.',
+  closed: 'Mês encerrado.',
+};
+
+const sourceLabel = (s: BudgetStatus['variableSource']) => (s === 'month' ? 'ajuste do mês' : s === 'default' ? 'padrão' : '');
+
+function BudgetSummary({ status }: { status: BudgetStatus }) {
+  const colors = useColors();
+  const variablePercent =
+    status.variableBudgetCents && status.variableBudgetCents > 0
+      ? (status.variableSpentCents / status.variableBudgetCents) * 100
+      : 0;
+  const showSafe = status.safeBasis !== 'closed' && status.safeBasis !== 'none';
+
+  return (
+    <View style={{ backgroundColor: colors.surface, borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: colors.border }}>
+      {showSafe ? (
+        <>
+          <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', color: colors.muted }}>
+            Limite seguro para gastar
+          </Text>
+          <Text style={{ fontSize: 26, fontWeight: '800', color: status.safeToSpendCents > 0 ? '#22C55E' : '#EF4444', marginTop: 2 }}>
+            {brl(status.safeToSpendCents)}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, marginTop: 6 }}>
+            <Text style={{ fontSize: 13, color: colors.foreground }}>
+              <Text style={{ fontWeight: '700' }}>{brl(status.dailyLimitCents)}</Text> por dia
+            </Text>
+            <Text style={{ fontSize: 13, color: colors.foreground }}>
+              <Text style={{ fontWeight: '700' }}>{brl(status.weeklyLimitCents)}</Text> por semana
+            </Text>
+          </View>
+          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 6 }}>
+            {SAFE_BASIS_TEXT[status.safeBasis]}
+            {status.daysRemaining > 0 ? ` ${status.daysRemaining} ${status.daysRemaining === 1 ? 'dia restante' : 'dias restantes'}.` : ''}
+            {status.safetyMarginCents > 0 && status.cashAvailableCents != null ? ` Margem de ${brl(status.safetyMarginCents)} reservada.` : ''}
+          </Text>
+        </>
+      ) : (
+        <Text style={{ fontSize: 12, color: colors.muted }}>{SAFE_BASIS_TEXT[status.safeBasis]}</Text>
+      )}
+
+      {status.variableBudgetCents != null && (
+        <View style={{ marginTop: 14 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.foreground }}>Gastos variáveis</Text>
+            <Text style={{ fontSize: 13, color: status.exceeded ? '#EF4444' : colors.foreground }}>
+              {brl(status.variableSpentCents)} / {brl(status.variableBudgetCents)}
+            </Text>
+          </View>
+          <ProgressBar percent={variablePercent} color="#F59E0B" />
+          <Text style={{ fontSize: 11, color: status.exceeded ? '#EF4444' : colors.muted, marginTop: 4 }}>
+            {status.exceeded
+              ? `${brl(status.variableSpentCents - status.variableBudgetCents)} acima do orçamento`
+              : `${brl(status.variableRemainingCents)} restante`}
+            {` · ${sourceLabel(status.variableSource)}`}
+          </Text>
+        </View>
+      )}
+
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 }}>
+        <Text style={{ fontSize: 12, color: colors.muted }}>Compromissos fixos</Text>
+        <Text style={{ fontSize: 12, color: colors.foreground }}>{brl(status.fixedSpentCents)}</Text>
+      </View>
+      {status.totalBudgetCents != null && status.totalRemainingCents != null && (
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
+          <Text style={{ fontSize: 12, color: colors.muted }}>Limite total ({sourceLabel(status.totalSource)})</Text>
+          <Text style={{ fontSize: 12, color: status.totalRemainingCents < 0 ? '#EF4444' : colors.foreground }}>
+            {brl(status.totalSpentCents)} / {brl(status.totalBudgetCents)}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
 // ─── Main Screen ─────────────────────────────────────────────────────────────
 
 const CATEGORY_ICONS: Record<string, React.ComponentProps<typeof MaterialIcons>['name']> = {
@@ -117,7 +205,13 @@ export default function CategoriesScreen() {
   const [editingCategory, setEditingCategory] = useState<UserCategory | null>(null);
   const colors = useColors();
   const { isPremium } = usePurchases();
-  const { expenses, categoryBudgets, loading } = useExpenses(currentMonth);
+  const { expenses, loading } = useExpenses(currentMonth);
+  const { status } = useBudget(currentMonth);
+  // Limite de cada categoria já resolvido no servidor (ajuste do mês ou padrão)
+  const categoryStatus = useMemo(
+    () => new Map((status?.categories ?? []).map((c) => [c.category, c])),
+    [status],
+  );
   const { categories, colorMap, labelMap, iconMap, updateCategory } = useCategories();
 
   const { totals, totalSpent, sorted } = useMemo(() => {
@@ -134,11 +228,11 @@ export default function CategoriesScreen() {
 
     // categories with budget but no spending
     const withBudgetOnly = categories.filter(c =>
-      !(totals[c.name] || 0) && categoryBudgets?.[c.name] && categoryBudgets[c.name]! > 0
+      !(totals[c.name] || 0) && (categoryStatus.get(c.name)?.budgetCents ?? 0) > 0
     );
 
     return { totals, totalSpent, sorted: [...withSpending, ...withBudgetOnly] };
-  }, [expenses, categories, categoryBudgets]);
+  }, [expenses, categories, categoryStatus]);
 
   const donutSlices = sorted
     .filter(c => (totals[c.name] || 0) > 0)
@@ -179,6 +273,7 @@ export default function CategoriesScreen() {
 
         {/* List */}
         <View style={{ backgroundColor: colors.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, marginTop: -20, paddingHorizontal: 16, paddingTop: 20, paddingBottom: 32 }}>
+          {!!status && <BudgetSummary status={status} />}
           {loading ? (
             <Text style={{ color: colors.muted, textAlign: 'center', marginTop: 32 }}>Carregando...</Text>
           ) : sorted.length === 0 ? (
@@ -186,13 +281,14 @@ export default function CategoriesScreen() {
           ) : (
             sorted.map((cat) => {
               const spent = totals[cat.name] || 0;
-              const budget = categoryBudgets?.[cat.name] ?? 0;
+              const catStatus = categoryStatus.get(cat.name);
+              const budget = catStatus?.budgetCents ? fromCents(catStatus.budgetCents) : 0;
               const percent = budget > 0 ? (spent / budget) * 100 : 0;
               const color = colorMap[cat.name] ?? '#6B7280';
               const label = labelMap[cat.name] ?? cat.name;
               const icon = (iconMap[cat.name] ?? CATEGORY_ICONS[cat.name] ?? 'category') as React.ComponentProps<typeof MaterialIcons>['name'];
               const pctOfTotal = totalSpent > 0 ? (spent / totalSpent) * 100 : 0;
-              const available = budget > 0 ? budget - spent : null;
+              const available = budget > 0 && catStatus?.remainingCents != null ? fromCents(catStatus.remainingCents) : null;
 
               return (
                 <View
@@ -241,7 +337,7 @@ export default function CategoriesScreen() {
                               : available !== null
                               ? `R$ ${fmt(Math.abs(available))} excedido`
                               : ''}
-                            {` / R$ ${fmt(budget)}`}
+                            {` / R$ ${fmt(budget)} · ${sourceLabel(catStatus?.source ?? null)}`}
                           </Text>
                         )}
                       </View>

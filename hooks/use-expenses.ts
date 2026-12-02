@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { keepPreviousData } from "@tanstack/react-query";
 import { trpc } from "@/lib/trpc";
 import {
-  CategoryBudgets,
   Expense,
   ExpenseDeleteScope,
   ExpenseFormData,
@@ -91,34 +90,24 @@ export function useExpenses(month: string) {
     };
   }, [incomeQuery.data]);
 
-  const budget: number = useMemo(
-    () => parseFloat(budgetQuery.data?.budget?.totalBudget ?? "0"),
-    [budgetQuery.data],
-  );
-
   const incomeOverride: number | null = useMemo(() => {
     const raw = budgetQuery.data?.budget?.incomeOverride;
     return raw != null ? parseFloat(raw) : null;
   }, [budgetQuery.data]);
 
-  const categoryBudgets: CategoryBudgets = useMemo(() => {
-    const rows = budgetQuery.data?.categoryBudgets ?? [];
-    const result: CategoryBudgets = {};
-    for (const row of rows) {
-      result[row.category as keyof CategoryBudgets] = parseFloat(row.amount);
-    }
-    return result;
-  }, [budgetQuery.data]);
-
   // ─── Mutations ──────────────────────────────────────────────────────────────
   // O servidor ajusta o saldo da conta ao criar/editar/excluir despesas de
-  // débito e as compras no crédito mudam as faturas: bancos e cartões
-  // recarregam junto.
+  // débito e as compras no crédito mudam as faturas: bancos, cartões e o
+  // status do orçamento (gasto e limite seguro) recarregam junto.
   const invalidateBanks = () =>
-    Promise.all([utils.bank.getAll.invalidate(), utils.bank.getById.invalidate(), utils.card.invalidate()]);
+    Promise.all([
+      utils.bank.getAll.invalidate(),
+      utils.bank.getById.invalidate(),
+      utils.card.invalidate(),
+      utils.budget.getStatus.invalidate(),
+    ]);
   const invalidateExpenses = () =>
     Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
-  const invalidateBudget = () => utils.budget.get.invalidate({ month });
 
   // Parcelas, recorrências e edições "esta e as próximas" mexem em vários
   // meses: invalida todos (e a tela de dívidas)
@@ -159,8 +148,6 @@ export function useExpenses(month: string) {
   const deleteMut = trpc.expense.delete.useMutation({ onSuccess: invalidateExpenses });
   const generateInstallmentsMut = trpc.expense.generateInstallments.useMutation({ onSuccess: invalidateAllMonths });
   const copyToNextMonthMut = trpc.expense.copyToNextMonth.useMutation({ onSuccess: invalidateAllMonths });
-  const budgetTotalMut = trpc.budget.updateTotal.useMutation({ onSuccess: invalidateBudget });
-  const budgetCatMut = trpc.budget.updateCategories.useMutation({ onSuccess: invalidateBudget });
   const incomeOverrideMut = trpc.budget.updateIncomeOverride.useMutation();
 
   // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -241,28 +228,15 @@ export function useExpenses(month: string) {
     return created;
   };
 
-  const updateBudget = async (newBudget: number) => {
-    await budgetTotalMut.mutateAsync({ month, totalBudget: newBudget });
-  };
-
   const updateIncomeOverride = async (value: number | null) => {
     const targetMonth = month; // captura o mês atual antes de qualquer re-render
     await incomeOverrideMut.mutateAsync({ month: targetMonth, incomeOverride: value });
     await Promise.all([
       utils.budget.get.invalidate({ month: targetMonth }),
+      utils.budget.getStatus.invalidate({ month: targetMonth }),
       utils.history.getSummaries.invalidate(),
       utils.income.getSummary.invalidate({ month: targetMonth }),
     ]);
-  };
-
-  const updateCategoryBudgets = async (newCategoryBudgets: CategoryBudgets) => {
-    const entries = Object.entries(newCategoryBudgets)
-      .filter(([, amount]) => amount != null && amount > 0)
-      .map(([category, amount]) => ({
-        category: category as Expense["category"],
-        amount: amount as number,
-      }));
-    await budgetCatMut.mutateAsync({ month, budgets: entries });
   };
 
   const reload = () => {
@@ -281,8 +255,6 @@ export function useExpenses(month: string) {
     expenses,
     income,
     loading,
-    budget,
-    categoryBudgets,
     incomeOverride,
     totalIncome,
     totalExpenses,
@@ -292,8 +264,6 @@ export function useExpenses(month: string) {
     deleteExpense,
     moveExpenseToNextMonth,
     generateRemainingInstallments,
-    updateBudget,
-    updateCategoryBudgets,
     updateIncomeOverride,
     reload,
   };
