@@ -543,6 +543,8 @@ export default function HomeScreen() {
   }, [bankUtils, expUtils]);
 
   const unbankedExpenses = useMemo(() => expenses.filter(e => !e.bank), [expenses]);
+  // Cartões segundo o servidor: compras no crédito deles saem pela fatura, não da lista "A pagar"
+  const cardNames = useMemo(() => summary?.cards.names ?? [], [summary]);
 
   // Marcar como paga direto na Home (atualização otimista em useExpenses; não mexe no saldo)
   const handleMarkPaid = useCallback(async (exp: Expense) => {
@@ -660,7 +662,7 @@ export default function HomeScreen() {
                 <SummaryGate state={summaryState}>
                   {(sm) => <IncomeExpensesCard summary={sm} onPressIncome={() => router.push('/income')} />}
                 </SummaryGate>
-                <PendingExpensesCard month={month} expenses={expenses} labelMap={labelMap} onTogglePaid={handleMarkPaid} onPress={openExpenseEdit} />
+                <PendingExpensesCard month={month} expenses={expenses} cardNames={cardNames} labelMap={labelMap} onTogglePaid={handleMarkPaid} onPress={openExpenseEdit} />
                 {summary && <BudgetCard summary={summary} onPress={() => router.navigate('/(tabs)/categories')} />}
               </View>
             </View>
@@ -773,7 +775,7 @@ export default function HomeScreen() {
                 {summary && <IncomeExpensesCard summary={summary} onPressIncome={() => router.push('/income')} />}
 
                 {/* ── A pagar no mês (marcar como paga) ── */}
-                <PendingExpensesCard month={month} expenses={expenses} labelMap={labelMap} onTogglePaid={handleMarkPaid} onPress={openExpenseEdit} />
+                <PendingExpensesCard month={month} expenses={expenses} cardNames={cardNames} labelMap={labelMap} onTogglePaid={handleMarkPaid} onPress={openExpenseEdit} />
 
                 {/* ── Próximo Mês ── */}
                 {nextMonthExpenses.length > 0 && (

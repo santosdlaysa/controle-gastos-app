@@ -21,11 +21,33 @@ describeDb("Home (planning.getMonthSummary)", () => {
 
   it("valida a competência e o horizonte", async () => {
     await expect(api.planning.getMonthSummary({ month: "2026-13" })).rejects.toThrow();
-    await expect(api.planning.getMonthSummary({ month: addMonths(NOW, 35) })).rejects.toThrow(/35 meses/);
+    await expect(api.planning.getMonthSummary({ month: addMonths(NOW, 35) })).rejects.toThrow(/até 34 meses à frente/);
     const far = await api.planning.getMonthSummary({ month: addMonths(NOW, 34) });
     expect(far.period).toBe("future");
     expect(far.forecast).not.toBeNull();
     expect(far.nextMonthClosingCents).not.toBeNull();
+  });
+
+  it("compra no cartão fica na fatura, não em \"a pagar\" (sem contar duas vezes)", async () => {
+    const card = await api.bank.create({ name: "Visa", isCredit: true, creditLimit: 3000 });
+    await api.expense.create({ name: "Mercado", category: "alimentacao", value: 250.4, date: `${NOW}-05T12:00:00.000Z`, month: NOW, bank: "Visa", paymentType: "credit" });
+    await api.expense.create({ name: "Gás", category: "moradia", value: 120, date: `${NOW}-05T12:00:00.000Z`, month: NOW });
+
+    const r = await api.planning.getMonthSummary({ month: NOW });
+    expect(r.cards.names).toEqual(["Visa"]);
+    expect(r.expenses).toEqual({
+      count: 2,
+      totalCents: 25_040 + 12_000,
+      paidCount: 0,
+      paidCents: 0,
+      pendingCount: 1,
+      pendingCents: 12_000,
+      onCardCount: 1,
+      onCardCents: 25_040,
+    });
+    // A mesma compra aparece só como fatura
+    const invoiced = r.upcomingInvoices.filter((i) => i.bankId === card.id).reduce((sum, i) => sum + i.remainingCents, 0);
+    expect(invoiced).toBe(25_040);
   });
 
   it("saldo real, previsto, despesas do mês e do seguinte e marcar como paga", async () => {
@@ -47,7 +69,7 @@ describeDb("Home (planning.getMonthSummary)", () => {
     expect(r.nextMonth).toBe(M1);
     expect(r.hasBalance).toBe(true);
     expect(r.realBalanceCents).toBe(200_000);
-    expect(r.cards).toMatchObject({ count: 1, creditLimitCents: 500_000 });
+    expect(r.cards).toMatchObject({ count: 1, names: ["Cartão"], creditLimitCents: 500_000 });
     expect(r.expenses).toEqual({
       count: 3,
       totalCents: 15_050 + 10_000 + 9_990,
@@ -55,6 +77,8 @@ describeDb("Home (planning.getMonthSummary)", () => {
       paidCents: 10_000,
       pendingCount: 2,
       pendingCents: 15_050 + 9_990,
+      onCardCount: 0,
+      onCardCents: 0,
     });
     expect(r.nextMonthExpenses).toMatchObject({ count: 2, totalCents: 40_000 + 9_990 });
     expect(r.income).toMatchObject({ netSalaryCents: 300_000, baseCents: 300_000, totalCents: 300_000 });
@@ -109,7 +133,7 @@ describeDb("Home (planning.getMonthSummary)", () => {
     expect(r.income.totalCents).toBe(0);
     expect(r.expenses.count).toBe(0);
     expect(r.nextMonthExpenses.count).toBe(0);
-    expect(r.cards).toEqual({ count: 0, creditLimitCents: 0, availableLimitCents: null });
+    expect(r.cards).toEqual({ count: 0, names: [], creditLimitCents: 0, availableLimitCents: null });
     expect(r.upcomingInvoices).toEqual([]);
     expect(r.endingInstallments).toEqual([]);
     expect(r.budget?.variableBudgetCents ?? null).toBeNull();

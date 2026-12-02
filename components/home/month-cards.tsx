@@ -113,6 +113,13 @@ export function IncomeExpensesCard({ summary: s, onPressIncome }: { summary: Mon
           </View>
         ))}
       </View>
+      {e.onCardCents > 0 && (
+        <Row
+          label="No cartão de crédito"
+          hint={`${e.onCardCount} ${e.onCardCount === 1 ? 'compra sai' : 'compras saem'} pela fatura (veja Próximas faturas)`}
+          value={brl(e.onCardCents)}
+        />
+      )}
     </HomeCard>
   );
 }

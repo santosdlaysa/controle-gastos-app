@@ -12,26 +12,35 @@ const COLLAPSED = 5;
  * Despesas do mês ainda não pagas, com o círculo para marcar como paga ali
  * mesmo (a lista vem de useExpenses, com atualização otimista). Tocar na
  * despesa abre a edição. Marcar como paga não mexe no saldo da conta.
+ * Compras no crédito de um cartão (`cardNames`, do resumo do servidor) ficam
+ * de fora: são pagas pela fatura, que aparece em "Próximas faturas".
  */
 export function PendingExpensesCard({
   month,
   expenses,
+  cardNames,
   labelMap,
   onTogglePaid,
   onPress,
 }: {
   month: string;
   expenses: Expense[];
+  cardNames: string[];
   labelMap: Record<string, string>;
   onTogglePaid: (e: Expense) => void;
   onPress: (e: Expense) => void;
 }) {
   const colors = useColors();
   const [expanded, setExpanded] = useState(false);
-  const pending = useMemo(
-    () => expenses.filter((e) => !e.paid).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? '') || a.name.localeCompare(b.name)),
-    [expenses],
-  );
+  const { pending, onCardCount } = useMemo(() => {
+    const cards = new Set(cardNames);
+    const unpaid = expenses.filter((e) => !e.paid);
+    const onCard = (e: Expense) => e.paymentType === 'credit' && e.bank != null && cards.has(e.bank);
+    const list = unpaid
+      .filter((e) => !onCard(e))
+      .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? '') || a.name.localeCompare(b.name));
+    return { pending: list, onCardCount: unpaid.length - list.length };
+  }, [expenses, cardNames]);
   const visible = expanded ? pending : pending.slice(0, COLLAPSED);
 
   return (
@@ -40,10 +49,16 @@ export function PendingExpensesCard({
         icon="event-available"
         color="#EF4444"
         title={`A pagar em ${monthName(month)}`}
-        subtitle={pending.length === 0 ? 'Nenhuma despesa pendente' : 'Toque no círculo para marcar como paga'}
+        subtitle={
+          pending.length === 0
+            ? 'Nenhuma despesa pendente'
+            : `Toque no círculo para marcar como paga${onCardCount > 0 ? ' · compras no cartão saem pela fatura' : ''}`
+        }
       />
       {pending.length === 0 ? (
-        <Text style={{ fontSize: 13, color: colors.muted }}>Todas as despesas lançadas neste mês estão pagas.</Text>
+        <Text style={{ fontSize: 13, color: colors.muted }}>
+          {onCardCount > 0 ? 'Fora do cartão, todas as despesas deste mês estão pagas.' : 'Todas as despesas lançadas neste mês estão pagas.'}
+        </Text>
       ) : (
         <View>
           {visible.map((e, i) => (

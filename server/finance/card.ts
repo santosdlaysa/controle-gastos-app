@@ -145,3 +145,16 @@ export function computeInvoiceMonths(
   }
   return result;
 }
+
+/**
+ * Regra única de "compra no cartão" (mesma de card-db.cardExpensesWhere):
+ * crédito num banco que é cartão, pelo bankId ou, nas linhas antigas sem
+ * bankId, pelo nome. Essas compras contam só pela fatura.
+ */
+export function cardPurchaseMatcher(
+  cards: { id: number; name: string }[],
+): (e: { paymentType: string | null; bankId: number | null; bank: string | null }) => boolean {
+  const ids = new Set(cards.map((c) => c.id));
+  const names = new Set(cards.map((c) => c.name));
+  return (e) => e.paymentType === "credit" && (e.bankId != null ? ids.has(e.bankId) : e.bank != null && names.has(e.bank));
+}

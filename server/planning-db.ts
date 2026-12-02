@@ -6,6 +6,7 @@ import { loadBudgetExpenses, loadResolvedBudget, loadResolvedBudgets } from "./b
 import { cardAvailableLimit, listInvoices } from "./card-db";
 import type { Db } from "./db";
 import { computeAlerts } from "./finance/alerts";
+import { cardPurchaseMatcher } from "./finance/card";
 import { ensureMonthMaterialized } from "./finance/materialize";
 import { budgetStatus } from "./finance/budget";
 import {
@@ -113,7 +114,7 @@ export async function loadSnapshot(db: Db, userId: number, today: string, count:
   // Cartão: marcado como crédito ou com limite (mesma regra de card.getSummaries)
   const cards = bankRows.filter((b) => b.isCredit || b.creditLimit != null);
   const cardIds = new Set(cards.map((c) => c.id));
-  const cardNames = new Set(cards.map((c) => c.name));
+  const isCardPurchase = cardPurchaseMatcher(cards);
 
   const [recurrenceSkips, cardData] = await Promise.all([
     loadRecurrenceSkips(db, recurrences.map((r) => r.id), current),
@@ -181,9 +182,7 @@ export async function loadSnapshot(db: Db, userId: number, today: string, count:
       installmentNumber: e.installmentNumber,
       installmentTotal: e.installmentTotal,
       // Crédito de um cartão conta pela fatura (mesma regra de card-db.cardExpensesWhere)
-      onCard:
-        e.paymentType === "credit" &&
-        (e.bankId != null ? cardIds.has(e.bankId) : e.bank != null && cardNames.has(e.bank)),
+      onCard: isCardPurchase(e),
     })),
     recurrences,
     recurrenceSkips,
@@ -302,7 +301,7 @@ export async function getMonthSummary(db: Db, userId: number, today: string, mon
   const [s, expenseRows, overrideRows] = await Promise.all([
     loadSnapshot(db, userId, today, count),
     db
-      .select({ month: expenses.month, value: expenses.value, paid: expenses.paid })
+      .select({ month: expenses.month, value: expenses.value, paid: expenses.paid, paymentType: expenses.paymentType, bankId: expenses.bankId, bank: expenses.bank })
       .from(expenses)
       .where(and(eq(expenses.userId, userId), inArray(expenses.month, [month, next]))),
     db
@@ -314,6 +313,7 @@ export async function getMonthSummary(db: Db, userId: number, today: string, mon
   const currentBudget = currentBudgetStatus(s, projection[0]);
   const alerts = computeAlerts(s, projection, currentBudget);
   const budget = month === current && currentBudget ? currentBudget : await getBudgetStatus(db, userId, month, today);
+  const isCardPurchase = cardPurchaseMatcher(s.banks.filter((b) => b.isCard));
 
   return monthSummary({
     s,
@@ -321,7 +321,7 @@ export async function getMonthSummary(db: Db, userId: number, today: string, mon
     month,
     budget,
     alerts,
-    expenses: expenseRows.map((e) => ({ month: e.month, valueCents: toCents(e.value), paid: e.paid ?? false })),
+    expenses: expenseRows.map((e) => ({ month: e.month, valueCents: toCents(e.value), paid: e.paid ?? false, onCard: isCardPurchase(e) })),
     overrideCents: overrideRows[0]?.incomeOverride != null ? toCents(overrideRows[0].incomeOverride) : null,
   });
 }

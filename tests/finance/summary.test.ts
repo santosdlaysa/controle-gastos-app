@@ -40,10 +40,10 @@ const installment = (group: string, n: number, total: number, month: string, val
 describe("expenseTotals", () => {
   it("separa pagas e pendentes só do mês pedido, em centavos", () => {
     const rows = [
-      { month: M, valueCents: 10_050, paid: true },
-      { month: M, valueCents: 2_025, paid: false },
-      { month: M, valueCents: 1, paid: false },
-      { month: "2027-01", valueCents: 99_999, paid: false },
+      { month: M, valueCents: 10_050, paid: true, onCard: false },
+      { month: M, valueCents: 2_025, paid: false, onCard: false },
+      { month: M, valueCents: 1, paid: false, onCard: false },
+      { month: "2027-01", valueCents: 99_999, paid: false, onCard: false },
     ];
     expect(expenseTotals(rows, M)).toEqual({
       count: 3,
@@ -52,8 +52,30 @@ describe("expenseTotals", () => {
       paidCents: 10_050,
       pendingCount: 2,
       pendingCents: 2_026,
+      onCardCount: 0,
+      onCardCents: 0,
     });
     expect(expenseTotals(rows, "2027-01")).toMatchObject({ count: 1, pendingCents: 99_999, paidCents: 0 });
+  });
+
+  it("compra no cartão não paga sai pela fatura: não entra em \"a pagar\" (sem contar duas vezes)", () => {
+    const rows = [
+      { month: M, valueCents: 30_000, paid: false, onCard: true },
+      { month: M, valueCents: 4_000, paid: true, onCard: true },
+      { month: M, valueCents: 2_550, paid: false, onCard: false },
+    ];
+    const t = expenseTotals(rows, M);
+    expect(t).toEqual({
+      count: 3,
+      totalCents: 36_550,
+      paidCount: 1,
+      paidCents: 4_000,
+      pendingCount: 1,
+      pendingCents: 2_550,
+      onCardCount: 1,
+      onCardCents: 30_000,
+    });
+    expect(t.paidCents + t.pendingCents + t.onCardCents).toBe(t.totalCents);
   });
 });
 
@@ -74,7 +96,7 @@ describe("monthSummary: saldo real, previsto e limite de cartão nunca se mistur
     expect(r.balanceUpdatedAt).toBe("2026-11-30T10:00:00.000Z");
     expect(r.accountsWithBalance).toBe(2);
     expect(r.accountsWithoutBalance).toBe(1);
-    expect(r.cards).toEqual({ count: 2, creditLimitCents: 300_000, availableLimitCents: 120_000 });
+    expect(r.cards).toEqual({ count: 2, names: ["Nubank", "Sem limite"], creditLimitCents: 300_000, availableLimitCents: 120_000 });
     // O previsto parte do saldo real, não do limite
     expect(r.forecast!.openingCents).toBe(130_000);
   });
@@ -161,9 +183,9 @@ describe("monthSummary: despesas, orçamento, faturas, parcelas e alertas", () =
   it("despesas do mês e do seguinte separadas", () => {
     const r = summarize(snapshot(), M, {
       expenses: [
-        { month: M, valueCents: 10_000, paid: true },
-        { month: M, valueCents: 5_000, paid: false },
-        { month: "2027-01", valueCents: 7_000, paid: false },
+        { month: M, valueCents: 10_000, paid: true, onCard: false },
+        { month: M, valueCents: 5_000, paid: false, onCard: false },
+        { month: "2027-01", valueCents: 7_000, paid: false, onCard: false },
       ],
     });
     expect(r.expenses).toMatchObject({ totalCents: 15_000, paidCents: 10_000, pendingCents: 5_000, pendingCount: 1 });

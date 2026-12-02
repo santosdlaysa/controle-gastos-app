@@ -30,7 +30,7 @@ export const planningRouter = router({
     .query(async ({ ctx, input }) => {
       const today = todayISO();
       if (monthDiff(today.slice(0, 7), input.month) >= MAX_PROJECTION_MONTHS - 1) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: `Escolha um mês dentro dos próximos ${MAX_PROJECTION_MONTHS - 1} meses` });
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Escolha um mês até ${MAX_PROJECTION_MONTHS - 2} meses à frente` });
       }
       return getMonthSummary(await requireDb(), ctx.user.id, today, input.month);
     }),

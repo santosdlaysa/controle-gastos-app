@@ -22,21 +22,33 @@ export const ENDING_INSTALLMENTS_LIMIT = 5;
 /** Alertas mostrados na Home (o restante fica no Planejamento). */
 export const HOME_ALERTS_LIMIT = 3;
 
-/** Despesa lançada (valor e se está marcada como paga). */
-export type MonthExpenseRow = { month: Competence; valueCents: Cents; paid: boolean };
+/**
+ * Despesa lançada (valor, se está marcada como paga e se é compra no cartão,
+ * que conta só pela fatura: cardPurchaseMatcher).
+ */
+export type MonthExpenseRow = { month: Competence; valueCents: Cents; paid: boolean; onCard: boolean };
 
 export type ExpenseTotals = {
   count: number;
   totalCents: Cents;
   paidCount: number;
   paidCents: Cents;
+  /** A pagar uma a uma: não pagas fora do cartão. */
   pendingCount: number;
   pendingCents: Cents;
+  /** Compras no cartão ainda não pagas: saem pela fatura, não entram em "a pagar". */
+  onCardCount: number;
+  onCardCents: Cents;
 };
 
-/** Totais das despesas lançadas em `month`: pagas = marcadas como pagas; pendentes = o resto. */
+/**
+ * Totais das despesas lançadas em `month`: pagas = marcadas como pagas;
+ * compras no cartão não pagas ficam à parte (já estão na fatura, contá-las
+ * também como "a pagar" seria contar duas vezes); pendentes = o resto.
+ * total = pagas + pendentes + no cartão.
+ */
 export function expenseTotals(rows: MonthExpenseRow[], month: Competence): ExpenseTotals {
-  const t: ExpenseTotals = { count: 0, totalCents: 0, paidCount: 0, paidCents: 0, pendingCount: 0, pendingCents: 0 };
+  const t: ExpenseTotals = { count: 0, totalCents: 0, paidCount: 0, paidCents: 0, pendingCount: 0, pendingCents: 0, onCardCount: 0, onCardCents: 0 };
   for (const r of rows) {
     if (r.month !== month) continue;
     t.count += 1;
@@ -44,6 +56,9 @@ export function expenseTotals(rows: MonthExpenseRow[], month: Competence): Expen
     if (r.paid) {
       t.paidCount += 1;
       t.paidCents += r.valueCents;
+    } else if (r.onCard) {
+      t.onCardCount += 1;
+      t.onCardCents += r.valueCents;
     } else {
       t.pendingCount += 1;
       t.pendingCents += r.valueCents;
@@ -150,7 +165,8 @@ export type MonthSummary = {
   budget: Omit<BudgetStatus, "categories" | "cash"> | null;
 
   // ── Cartões (limite só informativo) ──
-  cards: { count: number; creditLimitCents: Cents; availableLimitCents: Cents | null };
+  /** `names`: bancos que são cartão (a Home tira as compras deles da lista "A pagar"). */
+  cards: { count: number; names: string[]; creditLimitCents: Cents; availableLimitCents: Cents | null };
   upcomingInvoices: UpcomingInvoice[];
   endingInstallments: EndingInstallment[];
 
@@ -276,6 +292,7 @@ export function monthSummary({ s, projection, month, budget, alerts, expenses, o
 
     cards: {
       count: cards.length,
+      names: cards.map((b) => b.name),
       creditLimitCents: withLimit.reduce((sum, b) => sum + b.creditLimitCents!, 0),
       availableLimitCents: withLimit.length > 0 ? withLimit.reduce((sum, b) => sum + (b.availableLimitCents ?? 0), 0) : null,
     },
