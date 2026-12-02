@@ -55,6 +55,7 @@ export function TransferModal({ visible, fromBank, onClose, onSuccess }: Props) 
         utils.bank.getAll.invalidate(),
         utils.bank.getById.invalidate({ id: fromBank.id }),
         utils.bank.getById.invalidate({ id: toId }),
+        utils.budget.getStatus.invalidate(),
       ]);
       setAmount('');
       setToId(null);

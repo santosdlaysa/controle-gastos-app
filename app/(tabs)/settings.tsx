@@ -27,7 +27,8 @@ import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { usePurchases } from '@/hooks/use-purchases';
-import { formatBRL, fromCents, parseBRLCents, toCents, toMoneyInput } from '@/shared/money';
+import { formatBRL, fromCents, toCents, toMoneyInput } from '@/shared/money';
+import { budgetFormPayload } from '@/lib/budget-form';
 
 const getCurrentMonth = () => {
   const now = new Date();
@@ -124,7 +125,7 @@ function InputRow({
 
 export default function SettingsScreen() {
   const month = getCurrentMonth();
-  const { monthBudget, defaults, updateDefaults, updateMonth } = useBudget(month, { status: false, editor: true });
+  const { monthBudget, defaults, editorLoading, editorError, updateDefaults, updateMonth } = useBudget(month, { status: false, editor: true });
   const incomeSummary = trpc.income.getSummary.useQuery({ month });
   const { logout, user, applyLogin } = useAuthContext();
   const { colorScheme, setColorScheme } = useThemeContext();
@@ -208,34 +209,26 @@ export default function SettingsScreen() {
     .toLocaleDateString('pt-BR', { month: 'long' });
 
   const handleSave = async () => {
-    /** Campo vazio = null (sem limite / usa o padrão); texto inválido ou negativo = erro. Aceita "1.500,50". */
-    let invalid = false;
-    const read = (key: string): number | null => {
-      const text = budgetValue(key).trim();
-      if (!text) return null;
-      const cents = parseBRLCents(text);
-      if (cents == null || cents < 0) invalid = true;
-      return cents == null || cents < 0 ? null : cents;
-    };
-    const totalBudgetCents = read('total');
-    const variableBudgetCents = read('variable');
-    const safetyMarginCents = read('margin');
-    const cats = categories.map((cat) => ({ category: cat.name, amountCents: read(`cat:${cat.name}`) }));
+    // Sem os valores salvos carregados, os campos aparecem vazios: salvar
+    // assim apagaria o padrão (ou o ajuste) que o usuário nem viu
+    if (editorLoading || editorError || !defaults || !monthBudget) {
+      showToast('Aguarde o orçamento carregar para salvar.', 'error');
+      return;
+    }
+    const { invalid, totalBudgetCents, variableBudgetCents, safetyMarginCents, categories: cats } = budgetFormPayload(
+      budgetEdits,
+      categories.map((cat) => cat.name),
+    );
 
     if (invalid) {
-      Alert.alert('Erro', 'Verifique os valores. Use o formato 1.500,00 e não use valores negativos.');
+      showToast('Verifique os valores. Use o formato 1.500,00 e não use valores negativos.', 'error');
       return;
     }
 
     setSaving(true);
     try {
       if (budgetMode === 'default') {
-        await updateDefaults.mutateAsync({
-          totalBudgetCents,
-          variableBudgetCents,
-          safetyMarginCents: safetyMarginCents ?? 0,
-          categories: cats,
-        });
+        await updateDefaults.mutateAsync({ totalBudgetCents, variableBudgetCents, safetyMarginCents, categories: cats });
       } else {
         await updateMonth.mutateAsync({ month, totalBudgetCents, variableBudgetCents, categories: cats });
       }

@@ -340,7 +340,7 @@ export default function HomeScreen() {
   const updateBankLimits = trpc.bank.updateLimits.useMutation();
   const reorderBanks = trpc.bank.reorder.useMutation();
   const deleteBankMut = trpc.bank.delete.useMutation({
-    onSuccess: () => bankUtils.bank.getAll.invalidate(),
+    onSuccess: () => Promise.all([bankUtils.bank.getAll.invalidate(), bankUtils.budget.getStatus.invalidate()]),
   });
   const confirmDeleteBank = useCallback((bank: { id: number; name: string; isCredit?: boolean | null; creditLimit?: unknown }) => {
     if (Platform.OS !== 'web') {
@@ -1393,7 +1393,8 @@ export default function HomeScreen() {
                     Alert.alert('Erro', 'Não foi possível salvar o saldo. Tente novamente.');
                     return;
                   }
-                  await bankUtils.bank.getAll.invalidate();
+                  // O saldo das contas entra no limite seguro do orçamento
+                  await Promise.all([bankUtils.bank.getAll.invalidate(), bankUtils.budget.getStatus.invalidate()]);
                   setBankReceivedInput('');
                   setBankBalanceEditVisible(false);
                   showToast('Saldo atualizado!');

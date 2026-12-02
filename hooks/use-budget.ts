@@ -26,6 +26,7 @@ export function useBudget(month: string, options: { status?: boolean; editor?: b
     monthBudget: monthQuery.data,
     defaults: defaultsQuery.data,
     editorLoading: monthQuery.isLoading || defaultsQuery.isLoading,
+    editorError: monthQuery.isError || defaultsQuery.isError,
     updateDefaults,
     updateMonth,
   };

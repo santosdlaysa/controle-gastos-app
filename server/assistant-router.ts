@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
-import { getExpensesByMonth, getIncome, getBudget } from "./expense-db";
+import { getExpensesByMonth, getIncome } from "./expense-db";
+import { loadResolvedBudget } from "./budget-db";
+import { getDb } from "./db";
+import { fromCents } from "../shared/money";
 
 const CATEGORY_LABELS: Record<string, string> = {
   transporte: "Transporte",
@@ -27,10 +30,12 @@ export const assistantRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const [expenseRows, income, budgetRow] = await Promise.all([
+      const db = await getDb();
+      const [expenseRows, income, resolvedBudget] = await Promise.all([
         getExpensesByMonth(ctx.user.id, input.month),
         getIncome(ctx.user.id),
-        getBudget(ctx.user.id, input.month),
+        // Orçamento do mês já resolvido: ajuste do mês ou, sem ajuste, o padrão
+        db ? loadResolvedBudget(db, ctx.user.id, input.month) : null,
       ]);
 
       const totalIncome = income
@@ -40,7 +45,7 @@ export const assistantRouter = router({
         : 0;
 
       const totalExpenses = expenseRows.reduce((sum, e) => sum + parseFloat(e.value), 0);
-      const budget = budgetRow ? parseFloat(budgetRow.totalBudget ?? "0") : 0;
+      const budget = resolvedBudget?.totalBudgetCents != null ? fromCents(resolvedBudget.totalBudgetCents) : 0;
 
       const categoryTotals: Record<string, number> = {};
       for (const expense of expenseRows) {

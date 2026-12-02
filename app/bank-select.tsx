@@ -174,9 +174,11 @@ export default function BankSelectScreen() {
   const utils = trpc.useUtils();
 
   const { data: banks = [], isLoading } = trpc.bank.getAll.useQuery();
-  const createBank = trpc.bank.create.useMutation({ onSuccess: () => utils.bank.getAll.invalidate() });
-  const deleteBank = trpc.bank.delete.useMutation({ onSuccess: () => utils.bank.getAll.invalidate() });
-  const updateLimits = trpc.bank.updateLimits.useMutation({ onSuccess: () => utils.bank.getAll.invalidate() });
+  // O saldo das contas entra no limite seguro do orçamento
+  const invalidateBanks = () => Promise.all([utils.bank.getAll.invalidate(), utils.budget.getStatus.invalidate()]);
+  const createBank = trpc.bank.create.useMutation({ onSuccess: invalidateBanks });
+  const deleteBank = trpc.bank.delete.useMutation({ onSuccess: invalidateBanks });
+  const updateLimits = trpc.bank.updateLimits.useMutation({ onSuccess: invalidateBanks });
 
   const [createModalVisible, setCreateModalVisible] = useState(false);
   const [newBankName, setNewBankName] = useState('');
