@@ -234,3 +234,183 @@ export type GoalProgress = {
     requiredMonthlyCents: Cents | null;
   };
 };
+
+// ─── Planejamento (Fase 5) ───────────────────────────────────────────────────
+
+/** Status de uma linha da projeção: efetivos já estão no saldo e nunca entram. */
+export type ProjectionStatus = Exclude<ValueStatus, "efetivo">;
+
+export type ProjectionSource =
+  | "salary"
+  | "other_income"
+  | "revenue"
+  | "expense"
+  | "recurrence"
+  | "invoice"
+  | "variable_budget"
+  | "goal";
+
+export type ProjectionLine = {
+  source: ProjectionSource;
+  refId: number | string | null;
+  description: string;
+  direction: "in" | "out";
+  amountCents: Cents;
+  status: ProjectionStatus;
+  date: string | null;
+  simulated?: boolean;
+};
+
+/** Conta (ou cartão) do usuário como o serviço financeiro enxerga. */
+export type SnapshotBank = {
+  id: number;
+  name: string;
+  /** Cartão: marcado como crédito ou com limite informado (mesma regra de card.getSummaries). */
+  isCard: boolean;
+  isCredit: boolean;
+  /** Saldo informado; null = sem saldo. */
+  balanceCents: Cents | null;
+  balanceUpdatedAt: string | null;
+  creditLimitCents: Cents | null;
+  /** Limite disponível do cartão (card-db); null sem limite. */
+  availableLimitCents: Cents | null;
+};
+
+export type SnapshotExpense = {
+  id: number;
+  name: string;
+  category: string;
+  month: Competence;
+  date: string;
+  valueCents: Cents;
+  paid: boolean;
+  balanceApplied: boolean;
+  paidWithBenefit: boolean;
+  paymentType: PaymentType | null;
+  expenseType: ExpenseType | null;
+  bankId: number | null;
+  recurrenceId: number | null;
+  installmentNumber: number | null;
+  installmentTotal: number | null;
+  /** Crédito de um cartão do usuário: conta só pela fatura (R1). */
+  onCard: boolean;
+};
+
+/** Fatura de um cartão numa competência (mês do vencimento). */
+export type SnapshotInvoice = {
+  bankId: number;
+  competence: Competence;
+  totalCents: Cents;
+  paidCents: Cents;
+  /** total − pago (nunca negativo). */
+  remainingCents: Cents;
+  /** Recorrências no crédito ainda não lançadas que cairão nesta fatura. */
+  forecastCents: Cents;
+  dueDate: string | null;
+};
+
+/** Ocorrência de recorrência já lançada em expenses. */
+export type RecurrenceOccurrence = { recurrenceId: number; month: Competence; valueCents: Cents; paid: boolean };
+
+/**
+ * Tudo o que o serviço financeiro precisa, lido de uma vez (planning-db.loadSnapshot).
+ * As funções de projeção e alertas são puras sobre este objeto.
+ */
+export type FinanceSnapshot = {
+  today: string;
+  /** Primeira competência carregada (mês de hoje) e quantas vêm a partir dela. */
+  fromMonth: Competence;
+  months: number;
+  banks: SnapshotBank[];
+  income: IncomeProfile | null;
+  deductions: Deduction[];
+  revenues: Revenue[];
+  revenueReceipts: RevenueReceipt[];
+  /** budgets.incomeOverride por competência. */
+  incomeOverrides: Record<Competence, Cents>;
+  /** Despesas de fromMonth − 2 em diante (as de crédito podem vencer até 2 meses depois). */
+  expenses: SnapshotExpense[];
+  recurrences: Recurrence[];
+  /** "recurrenceId|mês" pulados. */
+  recurrenceSkips: ReadonlySet<string>;
+  /** Parcelas dos parcelamentos que terminam em fromMonth ou depois (todas as competências). */
+  installments: InstallmentRow[];
+  invoices: SnapshotInvoice[];
+  /** Orçamento resolvido de cada competência projetada. */
+  budgets: ResolvedBudget[];
+  goals: Goal[];
+  contributions: Contribution[];
+  goalTargets: GoalTarget[];
+};
+
+export type StatusTotals = Record<ProjectionStatus, { inCents: Cents; outCents: Cents }>;
+
+export type FreedEvent = {
+  kind: "installment" | "recurrence" | "deduction";
+  refId: number | string;
+  description: string;
+  /** Valor mensal que deixa de sair (ou volta ao salário) a partir deste mês. */
+  amountCents: Cents;
+};
+
+export type ProjectionMonth = {
+  month: Competence;
+  openingCents: Cents;
+  /** Entradas e saídas ainda não efetivas (aportes em metas não entram: R6). */
+  inCents: Cents;
+  outCents: Cents;
+  /** Entradas − saídas ainda por acontecer (o que move o saldo projetado). */
+  netCents: Cents;
+  /**
+   * Resultado do mês inteiro: no mês atual inclui também o que já aconteceu
+   * (effective); nos futuros é igual a netCents. Negativo = mês deficitário.
+   */
+  resultCents: Cents;
+  closingCents: Cents;
+  /** Aportes previstos em metas no mês (não reduzem o saldo, só o livre). */
+  goalContributionsCents: Cents;
+  /** Guardado em metas ao fim do mês (atual + aportes previstos até aqui). */
+  reservedForGoalsCents: Cents;
+  /** Saldo final − guardado em metas. */
+  freeCents: Cents;
+  /** Benefício restrito do mês (vale e receitas restritas): fora do fluxo bancário. */
+  restrictedBenefitCents: Cents;
+  /** Valor mensal liberado a partir deste mês (dívidas que terminaram no mês anterior). */
+  freedCents: Cents;
+  freed: FreedEvent[];
+  /** Saldo devedor conhecido ao fim do mês (parcelamentos, empréstimos e consignados). */
+  debtRemainingCents: Cents;
+  byStatus: StatusTotals;
+  /** Só no mês atual: o que já aconteceu e está no saldo informado (informativo). */
+  effective: { inCents: Cents; outCents: Cents };
+  deficit: boolean;
+  negative: boolean;
+  lines: ProjectionLine[];
+};
+
+export type AlertSeverity = "info" | "warning" | "danger";
+
+export type AlertCode =
+  | "negative_balance"
+  | "deficit_months"
+  | "low_free_balance"
+  | "invoice_due_soon"
+  | "card_limit_high"
+  | "variable_budget_exceeded"
+  | "category_budget_exceeded"
+  | "deduction_end_pending"
+  | "installment_ending"
+  | "debt_ending"
+  | "goal_behind"
+  | "goal_overallocated"
+  | "balance_stale"
+  | "possible_duplicate_installments";
+
+export type Alert = {
+  code: AlertCode;
+  severity: AlertSeverity;
+  month?: Competence;
+  refId?: number | string;
+  message: string;
+  amountCents?: Cents;
+};

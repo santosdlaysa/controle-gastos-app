@@ -1,75 +1,72 @@
 import { TRPCError } from "@trpc/server";
-import { and, eq, gte, inArray, isNotNull } from "drizzle-orm";
 import { z } from "zod";
-import { expenseRecurrenceSkips, expenses } from "../drizzle/schema";
-import { todayISO, zCompetence, type Competence } from "../shared/competence";
-import { toCents } from "../shared/money";
+import { monthDiff, todayISO, zCompetence, type Competence } from "../shared/competence";
 import { protectedProcedure, router } from "./_core/trpc";
-import { getDb } from "./db";
-import {
-  deductionDebts,
-  groupStatuses,
-  recurrenceDebt,
-  summarizeDebts,
-  type RecurrenceDebt,
-} from "./finance/installments";
-import { loadDeductions, loadOpenInstallmentRows, loadRecurrences } from "./finance/loader";
+import { getDb, type Db } from "./db";
+import { debtsAt } from "./finance/installments";
+import { loadDeductions, loadOpenInstallmentRows, loadRecurrenceActivity, loadRecurrences } from "./finance/loader";
+import { MAX_PROJECTION_MONTHS } from "./finance/projection";
+import { getAlerts, getProjection } from "./planning-db";
+
+async function requireDb(): Promise<Db> {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco de dados indisponível" });
+  return db;
+}
 
 /**
- * Planejamento. Fase 3: dívidas (parcelamentos, recorrências com término e
- * consignados), saldo restante e valor mensal liberado. As fases 1 e 5
- * acrescentam getMonthSummary/getProjection/getAlerts aqui.
+ * Planejamento (docs/PLANO-EVOLUCAO.md, Fase 5): projeção de 1 a 36 meses,
+ * alertas e dívidas. Os cálculos ficam em server/finance/ (funções puras sobre
+ * o snapshot de planning-db.loadSnapshot); aqui só entrada e autorização.
  */
 export const planningRouter = router({
+  /**
+   * Projeção mês a mês a partir do mês atual (o saldo real é a base). `from`
+   * posterior descarta os meses anteriores a ele; anterior ao mês atual vira o
+   * mês atual.
+   */
+  getProjection: protectedProcedure
+    .input(
+      z.object({
+        from: zCompetence.optional(),
+        months: z.number().int().min(1).max(MAX_PROJECTION_MONTHS),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const today = todayISO();
+      const current = today.slice(0, 7);
+      const from = input.from != null && input.from > current ? input.from : current;
+      if (monthDiff(current, from) >= MAX_PROJECTION_MONTHS) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Início da projeção deve estar nos próximos ${MAX_PROJECTION_MONTHS} meses` });
+      }
+      return getProjection(await requireDb(), ctx.user.id, today, from, input.months);
+    }),
+
+  /** Alertas dos próximos 12 meses; com `month`, só os daquele mês (e os gerais). */
+  getAlerts: protectedProcedure
+    .input(z.object({ month: zCompetence.optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      const alerts = await getAlerts(await requireDb(), ctx.user.id, todayISO());
+      const month = input?.month;
+      return month == null ? alerts : alerts.filter((a) => a.month == null || a.month === month);
+    }),
+
+  /** Dívidas (parcelamentos, recorrências com término e consignados), saldo restante e valor liberado. */
   getDebts: protectedProcedure
     .input(z.object({ month: zCompetence.optional() }).optional())
     .query(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco de dados indisponível" });
+      const db = await requireDb();
       const userId = ctx.user.id;
       const asOf: Competence = input?.month ?? todayISO().slice(0, 7);
 
-      const [rows, recurrences, deductions] = await Promise.all([
+      const [installments, recurrences, deductions] = await Promise.all([
         loadOpenInstallmentRows(db, userId, asOf),
         loadRecurrences(db, userId),
         loadDeductions(db, userId),
       ]);
-
-      // Recorrências com término: ocorrências já lançadas e meses pulados
-      const finite = recurrences.filter((r) => r.active && r.endMonth != null && r.endMonth >= asOf);
-      const ids = finite.map((r) => r.id);
-      const [occurrences, skips] = ids.length
-        ? await Promise.all([
-            db
-              .select({ recurrenceId: expenses.recurrenceId, month: expenses.month, value: expenses.value, paid: expenses.paid })
-              .from(expenses)
-              .where(
-                and(
-                  eq(expenses.userId, userId),
-                  isNotNull(expenses.recurrenceId),
-                  inArray(expenses.recurrenceId, ids),
-                  gte(expenses.month, asOf),
-                ),
-              ),
-            db
-              .select()
-              .from(expenseRecurrenceSkips)
-              .where(and(inArray(expenseRecurrenceSkips.recurrenceId, ids), gte(expenseRecurrenceSkips.month, asOf))),
-          ])
-        : [[], []];
-
-      const recurrenceDebts = finite
-        .map((r) => {
-          const materialized = new Map(
-            occurrences
-              .filter((o) => o.recurrenceId === r.id)
-              .map((o) => [o.month, { valueCents: toCents(o.value), paid: o.paid ?? false }]),
-          );
-          const skipped = new Set(skips.filter((s) => s.recurrenceId === r.id).map((s) => s.month));
-          return recurrenceDebt(r, asOf, materialized, skipped);
-        })
-        .filter((d): d is RecurrenceDebt => d != null);
-
-      return summarizeDebts(asOf, groupStatuses(rows, asOf), recurrenceDebts, deductionDebts(deductions, asOf));
+      const finiteIds = recurrences.filter((r) => r.active && r.endMonth != null && r.endMonth >= asOf).map((r) => r.id);
+      const { occurrences, skips } = await loadRecurrenceActivity(db, userId, finiteIds, asOf);
+      return debtsAt(asOf, { installments, recurrences, occurrences, skips, deductions });
     }),
 });
+

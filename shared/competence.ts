@@ -60,3 +60,17 @@ export function competenceOfDate(isoDate: string, tz?: string): Competence {
   if (!tz || ISO_DATE_RE.test(isoDate)) return isoDate.slice(0, 7);
   return todayISO(tz, new Date(isoDate)).slice(0, 7);
 }
+
+const SHORT_MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+
+/** Rótulo curto da competência: "2027-03" → "mar/2027". */
+export function competenceLabel(c: Competence): string {
+  const { y, m } = parse(c);
+  return `${SHORT_MONTHS[m - 1]}/${y}`;
+}
+
+/** Soma `days` dias a uma data "YYYY-MM-DD" (aritmética em UTC, sem fuso). */
+export function addDaysISO(date: string, days: number): string {
+  const [y, m, d] = date.split("-").map((v) => parseInt(v, 10));
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}

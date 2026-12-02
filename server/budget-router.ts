@@ -5,12 +5,12 @@ import { toDecimal } from "../shared/money";
 import { todayISO, zCompetence } from "../shared/competence";
 import { getDb, type Db } from "./db";
 import {
-  getBudgetStatus,
   loadBudgetDefaults,
   loadResolvedBudget,
   updateBudgetDefaults,
   updateBudgetMonth,
 } from "./budget-db";
+import { getBudgetStatus } from "./planning-db";
 import {
   getBudget,
   upsertBudget,

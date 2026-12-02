@@ -1,36 +1,10 @@
 import { and, eq, inArray } from "drizzle-orm";
-import {
-  banks,
-  budgetDefaults,
-  budgets,
-  categoryBudgetDefaults,
-  categoryBudgets,
-  expenseRecurrenceSkips,
-  expenses,
-} from "../drizzle/schema";
+import { budgetDefaults, budgets, categoryBudgetDefaults, categoryBudgets, expenses } from "../drizzle/schema";
 import type { Competence } from "../shared/competence";
 import { centsToDecimal, toCents } from "../shared/money";
-import { listInvoices } from "./card-db";
-import { goalsCashForMonth } from "./goal-db";
 import type { Db, DbTx } from "./db";
-import {
-  budgetStatus,
-  pendingInflows,
-  pendingOutflows,
-  resolveBudget,
-  type BudgetDefaultsInput,
-  type CategoryAmount,
-} from "./finance/budget";
-import { incomeFor } from "./finance/income";
-import {
-  loadDeductions,
-  loadIncomeOverride,
-  loadIncomeProfile,
-  loadRecurrences,
-  loadRevenueReceipts,
-  loadRevenues,
-} from "./finance/loader";
-import type { BudgetStatus, CashPosition, Cents, ResolvedBudget } from "./finance/types";
+import { resolveBudget, type BudgetDefaultsInput, type BudgetExpense, type CategoryAmount } from "./finance/budget";
+import type { Cents, ResolvedBudget } from "./finance/types";
 
 /**
  * Orçamento (docs/PLANO-EVOLUCAO.md, Fase 6): leitura do banco e escritas.
@@ -59,168 +33,60 @@ export async function loadBudgetDefaults(db: Executor, userId: number): Promise<
   };
 }
 
-/** Orçamento da competência: ajuste do mês sobre o padrão. */
-export async function loadResolvedBudget(db: Executor, userId: number, month: Competence): Promise<ResolvedBudget> {
-  const [defaults, [monthRow], catMonth] = await Promise.all([
+/** Orçamento resolvido (ajuste do mês sobre o padrão) de cada competência de `months`. */
+export async function loadResolvedBudgets(db: Executor, userId: number, months: Competence[]): Promise<ResolvedBudget[]> {
+  if (months.length === 0) return [];
+  const [defaults, monthRows, catMonth] = await Promise.all([
     loadBudgetDefaults(db, userId),
     db
-      .select({ totalBudget: budgets.totalBudget, variableBudget: budgets.variableBudget })
+      .select({ month: budgets.month, totalBudget: budgets.totalBudget, variableBudget: budgets.variableBudget })
       .from(budgets)
-      .where(and(eq(budgets.userId, userId), eq(budgets.month, month)))
-      .limit(1),
+      .where(and(eq(budgets.userId, userId), inArray(budgets.month, months))),
     db
-      .select({ category: categoryBudgets.category, amount: categoryBudgets.amount })
+      .select({ month: categoryBudgets.month, category: categoryBudgets.category, amount: categoryBudgets.amount })
       .from(categoryBudgets)
-      .where(and(eq(categoryBudgets.userId, userId), eq(categoryBudgets.month, month))),
+      .where(and(eq(categoryBudgets.userId, userId), inArray(categoryBudgets.month, months))),
   ]);
-  return resolveBudget(
-    month,
-    defaults,
-    monthRow
-      ? {
-          totalBudgetCents: monthRow.totalBudget == null ? null : toCents(monthRow.totalBudget),
-          variableBudgetCents: monthRow.variableBudget == null ? null : toCents(monthRow.variableBudget),
-        }
-      : null,
-    defaults.categories,
-    catMonth.map((c) => ({ category: c.category, amountCents: toCents(c.amount) })),
-  );
+  return months.map((month) => {
+    const row = monthRows.find((r) => r.month === month);
+    return resolveBudget(
+      month,
+      defaults,
+      row
+        ? {
+            totalBudgetCents: row.totalBudget == null ? null : toCents(row.totalBudget),
+            variableBudgetCents: row.variableBudget == null ? null : toCents(row.variableBudget),
+          }
+        : null,
+      defaults.categories,
+      catMonth.filter((c) => c.month === month).map((c) => ({ category: c.category, amountCents: toCents(c.amount) })),
+    );
+  });
 }
 
-type MonthExpense = {
-  category: string;
-  value: string;
-  date: string;
-  paid: boolean | null;
-  balanceApplied: boolean;
-  paidWithBenefit: boolean;
-  paymentType: "debit" | "credit" | null;
-  expenseType: "fixed" | "variable" | null;
-  bankId: number | null;
-  bank: string | null;
-  recurrenceId: number | null;
-};
+/** Orçamento da competência: ajuste do mês sobre o padrão. */
+export async function loadResolvedBudget(db: Executor, userId: number, month: Competence): Promise<ResolvedBudget> {
+  const [resolved] = await loadResolvedBudgets(db, userId, [month]);
+  return resolved;
+}
 
-async function loadMonthExpenses(db: Executor, userId: number, month: Competence): Promise<MonthExpense[]> {
-  return db
+/** Despesas da competência como o status do orçamento as soma (todas as do mês). */
+export async function loadBudgetExpenses(db: Executor, userId: number, month: Competence): Promise<BudgetExpense[]> {
+  const rows = await db
     .select({
       category: expenses.category,
       value: expenses.value,
-      date: expenses.date,
-      paid: expenses.paid,
-      balanceApplied: expenses.balanceApplied,
-      paidWithBenefit: expenses.paidWithBenefit,
-      paymentType: expenses.paymentType,
       expenseType: expenses.expenseType,
-      bankId: expenses.bankId,
-      bank: expenses.bank,
-      recurrenceId: expenses.recurrenceId,
+      paidWithBenefit: expenses.paidWithBenefit,
     })
     .from(expenses)
     .where(and(eq(expenses.userId, userId), eq(expenses.month, month)));
-}
-
-/**
- * Dinheiro do mês corrente: saldo real das contas, entradas pendentes e
- * obrigações pendentes (despesas, faturas que vencem no mês e recorrências
- * ainda não lançadas), além do dinheiro guardado e a guardar em metas.
- */
-async function loadCashPosition(
-  db: Executor,
-  userId: number,
-  month: Competence,
-  today: string,
-  monthExpenses: MonthExpense[],
-): Promise<CashPosition> {
-  const [accounts, income, deductions, revenueRows, receipts, overrideCents, recurrences, goals] = await Promise.all([
-    db
-      .select({
-        id: banks.id,
-        name: banks.name,
-        isCredit: banks.isCredit,
-        creditLimit: banks.creditLimit,
-        debitBalance: banks.debitBalance,
-      })
-      .from(banks)
-      .where(eq(banks.userId, userId)),
-    loadIncomeProfile(db, userId),
-    loadDeductions(db, userId),
-    loadRevenues(db, userId),
-    loadRevenueReceipts(db, userId),
-    loadIncomeOverride(db, userId, month),
-    loadRecurrences(db, userId),
-    goalsCashForMonth(db, userId, month),
-  ]);
-
-  // Mesma regra de saldo real do plano (5.2) e de cartão de card-db.getCardSummaries
-  const withBalance = accounts.filter((a) => !a.isCredit && a.debitBalance != null);
-  const realBalanceCents = withBalance.length > 0 ? withBalance.reduce((s, a) => s + toCents(a.debitBalance), 0) : null;
-  const cards = accounts.filter((a) => a.isCredit || a.creditLimit != null);
-  const cardIds = new Set(cards.map((c) => c.id));
-  const cardNames = new Set(cards.map((c) => c.name));
-
-  const invoices = await Promise.all(
-    cards.map(async (card) => {
-      const [inv] = await listInvoices(db as Db, userId, card.id, month, 1, today);
-      return { remainingCents: inv.remainingCents, forecastCents: inv.forecastCents };
-    }),
-  );
-
-  const ruleIds = recurrences.filter((r) => r.active).map((r) => r.id);
-  const skips = ruleIds.length
-    ? await db
-        .select({ recurrenceId: expenseRecurrenceSkips.recurrenceId })
-        .from(expenseRecurrenceSkips)
-        .where(and(inArray(expenseRecurrenceSkips.recurrenceId, ruleIds), eq(expenseRecurrenceSkips.month, month)))
-    : [];
-
-  const pendingOutCents = pendingOutflows(month, today, {
-    expenses: monthExpenses.map((e) => ({
-      date: e.date,
-      paid: e.paid ?? false,
-      balanceApplied: e.balanceApplied,
-      paidWithBenefit: e.paidWithBenefit,
-      valueCents: toCents(e.value),
-      // Crédito de um cartão conta pela fatura (mesma regra de cardExpensesWhere)
-      onCard:
-        e.paymentType === "credit" &&
-        (e.bankId != null ? cardIds.has(e.bankId) : e.bank != null && cardNames.has(e.bank)),
-    })),
-    invoices,
-    recurrences,
-    materialized: new Set(monthExpenses.filter((e) => e.recurrenceId != null).map((e) => `${e.recurrenceId}|${month}`)),
-    skipped: new Set(skips.map((s) => `${s.recurrenceId}|${month}`)),
-    cardIds,
-  });
-
-  const monthIncome = incomeFor(month, { income, deductions, revenues: revenueRows, receipts, overrideCents });
-  return {
-    realBalanceCents,
-    pendingInCents: pendingInflows(monthIncome, today),
-    pendingOutCents,
-    plannedGoalsCents: goals.plannedCents,
-    reservedGoalsCents: goals.reservedCents,
-  };
-}
-
-/** Status do orçamento da competência (limite seguro só no mês corrente, onde há saldo real). */
-export async function getBudgetStatus(db: Db, userId: number, month: Competence, today: string): Promise<BudgetStatus> {
-  const [resolved, monthExpenses] = await Promise.all([
-    loadResolvedBudget(db, userId, month),
-    loadMonthExpenses(db, userId, month),
-  ]);
-  const cash = month === today.slice(0, 7) ? await loadCashPosition(db, userId, month, today, monthExpenses) : null;
-  return budgetStatus(
-    resolved,
-    monthExpenses.map((e) => ({
-      category: e.category,
-      valueCents: toCents(e.value),
-      expenseType: e.expenseType,
-      paidWithBenefit: e.paidWithBenefit,
-    })),
-    cash,
-    today,
-  );
+  return rows.map((e) => ({
+    category: e.category,
+    valueCents: toCents(e.value),
+    expenseType: e.expenseType,
+    paidWithBenefit: e.paidWithBenefit,
+  }));
 }
 
 // ─── Escritas ─────────────────────────────────────────────────────────────────

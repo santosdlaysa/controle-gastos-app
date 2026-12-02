@@ -1,7 +1,8 @@
-import { and, asc, eq, gte, isNotNull } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull } from "drizzle-orm";
 import {
   budgets,
   expenseRecurrences,
+  expenseRecurrenceSkips,
   expenses,
   incomes,
   payrollDeductions,
@@ -16,7 +17,16 @@ import {
 import { toCents } from "../../shared/money";
 import type { Competence } from "../../shared/competence";
 import type { Db, DbTx } from "../db";
-import type { Cents, Deduction, IncomeProfile, InstallmentRow, Recurrence, Revenue, RevenueReceipt } from "./types";
+import type {
+  Cents,
+  Deduction,
+  IncomeProfile,
+  InstallmentRow,
+  Recurrence,
+  RecurrenceOccurrence,
+  Revenue,
+  RevenueReceipt,
+} from "./types";
 
 /**
  * Leitura do banco para o serviço financeiro. As funções puras
@@ -185,4 +195,48 @@ export async function loadOpenInstallmentRows(db: Db | DbTx, userId: number, asO
     bank: r.bank,
     paymentType: r.paymentType,
   }));
+}
+
+/** Meses pulados das recorrências `ids` de `fromMonth` em diante, no formato "recurrenceId|mês". */
+export async function loadRecurrenceSkips(db: Db | DbTx, ids: number[], fromMonth: Competence): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  // A tabela de pulos não tem userId: quem chama passa só ids de regras do usuário
+  const rows = await db
+    .select()
+    .from(expenseRecurrenceSkips)
+    .where(and(inArray(expenseRecurrenceSkips.recurrenceId, ids), gte(expenseRecurrenceSkips.month, fromMonth)));
+  return new Set(rows.map((s) => `${s.recurrenceId}|${s.month}`));
+}
+
+/** Ocorrências já lançadas e meses pulados das recorrências `ids` (do usuário), de `fromMonth` em diante. */
+export async function loadRecurrenceActivity(
+  db: Db | DbTx,
+  userId: number,
+  ids: number[],
+  fromMonth: Competence,
+): Promise<{ occurrences: RecurrenceOccurrence[]; skips: Set<string> }> {
+  if (ids.length === 0) return { occurrences: [], skips: new Set() };
+  const [occurrences, skips] = await Promise.all([
+    db
+      .select({ recurrenceId: expenses.recurrenceId, month: expenses.month, value: expenses.value, paid: expenses.paid })
+      .from(expenses)
+      .where(
+        and(
+          eq(expenses.userId, userId),
+          isNotNull(expenses.recurrenceId),
+          inArray(expenses.recurrenceId, ids),
+          gte(expenses.month, fromMonth),
+        ),
+      ),
+    loadRecurrenceSkips(db, ids, fromMonth),
+  ]);
+  return {
+    occurrences: occurrences.map((o) => ({
+      recurrenceId: o.recurrenceId!,
+      month: o.month,
+      valueCents: toCents(o.value),
+      paid: o.paid ?? false,
+    })),
+    skips,
+  };
 }

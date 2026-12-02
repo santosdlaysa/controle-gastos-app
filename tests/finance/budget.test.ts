@@ -1,16 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  budgetStatus,
-  daysRemaining,
-  pendingInflows,
-  pendingOutflows,
-  resolveBudget,
-  type BudgetExpense,
-  type CashExpense,
-} from "../../server/finance/budget";
-import { incomeFor } from "../../server/finance/income";
+import { budgetStatus, daysRemaining, resolveBudget, type BudgetExpense } from "../../server/finance/budget";
 import { expenseStatus } from "../../server/finance/status";
-import type { CashPosition, IncomeProfile, Recurrence, ResolvedBudget, Revenue } from "../../server/finance/types";
+import type { CashPosition, ResolvedBudget } from "../../server/finance/types";
 
 const M = "2026-12";
 
@@ -238,103 +229,5 @@ describe("expenseStatus", () => {
     expect(expenseStatus(base, "2026-12-20")).toBe("efetivo");
     expect(expenseStatus(base, "2026-12-19")).toBe("confirmado");
     expect(expenseStatus({ ...base, date: "lixo" }, "2026-12-19")).toBe("confirmado");
-  });
-});
-
-describe("entradas e saídas pendentes do mês", () => {
-  const profile: IncomeProfile = {
-    salaryCents: 500_000,
-    valeCents: 80_000,
-    otherCents: 20_000,
-    grossSalaryCents: null,
-    salaryMode: "net",
-    netReferenceMonth: M,
-    salaryDay: 15,
-    salaryBankId: null,
-    benefitDay: null,
-  };
-  const revenue = (over: Partial<Revenue>): Revenue => ({
-    id: 1,
-    description: "Receita",
-    kind: "extra",
-    amountCents: 10_000,
-    isEstimate: false,
-    isRestricted: false,
-    bankId: null,
-    competence: M,
-    expectedDate: null,
-    receivedDate: null,
-    receivedAmountCents: null,
-    balanceApplied: false,
-    startMonth: null,
-    endMonth: null,
-    dayOfMonth: null,
-    ...over,
-  });
-  const income = (revenues: Revenue[] = [], salaryDay: number | null = 15) =>
-    incomeFor(M, { income: { ...profile, salaryDay }, deductions: [], revenues, receipts: [] });
-
-  it("salário pendente só antes do dia; vale nunca; receita estimada ou recebida fora", () => {
-    const revenues = [
-      revenue({ id: 1, amountCents: 10_000 }),
-      revenue({ id: 2, amountCents: 20_000, isEstimate: true }),
-      revenue({ id: 3, amountCents: 40_000, receivedDate: "2026-12-02" }),
-      revenue({ id: 4, amountCents: 80_000, isRestricted: true }),
-    ];
-    expect(pendingInflows(income(revenues), "2026-12-14")).toBe(520_000 + 10_000);
-    expect(pendingInflows(income(revenues), "2026-12-15")).toBe(10_000);
-    expect(pendingInflows(income(revenues, null), "2026-12-01")).toBe(10_000);
-  });
-
-  const card = (over: Partial<CashExpense>): CashExpense => ({
-    date: "2026-12-20",
-    paid: false,
-    balanceApplied: false,
-    onCard: false,
-    valueCents: 1_000,
-    paidWithBenefit: false,
-    ...over,
-  });
-  const rec = (over: Partial<Recurrence>): Recurrence => ({
-    id: 1,
-    name: "Academia",
-    category: "saude",
-    amountCents: 9_990,
-    amountIsEstimate: false,
-    dayOfMonth: 5,
-    startMonth: "2026-01",
-    endMonth: null,
-    paymentType: "debit",
-    paidWithBenefit: false,
-    bankId: null,
-    expenseType: "fixed",
-    active: true,
-    ...over,
-  });
-
-  it("despesas confirmadas, faturas do mês e recorrências não lançadas; sem dupla contagem", () => {
-    const total = pendingOutflows(M, "2026-12-10", {
-      expenses: [
-        card({ valueCents: 1_000 }), // futura, não paga → conta
-        card({ valueCents: 2_000, date: "2026-12-05" }), // já passou → efetiva
-        card({ valueCents: 4_000, paid: true }), // paga
-        card({ valueCents: 8_000, balanceApplied: true }), // já saiu do saldo
-        card({ valueCents: 16_000, onCard: true }), // crédito: vai pela fatura
-        card({ valueCents: 32_000, paidWithBenefit: true }), // benefício: fora do banco
-      ],
-      invoices: [{ remainingCents: 50_000, forecastCents: 3_000 }, { remainingCents: 0, forecastCents: 0 }],
-      recurrences: [
-        rec({ id: 1 }), // não lançada → conta
-        rec({ id: 2 }), // lançada → a despesa já está acima
-        rec({ id: 3 }), // pulada
-        rec({ id: 4, paymentType: "credit", bankId: 9 }), // crédito no cartão → previsão da fatura
-        rec({ id: 5, startMonth: "2027-01" }), // ainda não começou
-        rec({ id: 6, paidWithBenefit: true }),
-      ],
-      materialized: new Set([`2|${M}`]),
-      skipped: new Set([`3|${M}`]),
-      cardIds: new Set([9]),
-    });
-    expect(total).toBe(1_000 + 50_000 + 3_000 + 9_990);
   });
 });

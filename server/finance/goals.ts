@@ -267,3 +267,45 @@ export function allocationViolation(before: AllocationState, after: AllocationSt
   }
   return null;
 }
+
+// ─── Projeção (Fase 5) ───────────────────────────────────────────────────────
+
+/** Dinheiro guardado hoje nas metas que reservam saldo (ativas/pausadas). */
+export function reservedNowCents(goals: Goal[], contributions: Contribution[]): Cents {
+  let total = 0;
+  for (const g of goals) if (holdsReserve(g.status)) total += Math.max(0, savedCents(g, contributions));
+  return total;
+}
+
+export type PlannedContribution = { goalId: number; name: string; competence: Competence; amountCents: Cents };
+
+/**
+ * Aportes previstos nas metas ativas, de `from` por `count` competências: em
+ * cada mês, o que falta da meta mensal (meta − aportado no mês), limitado ao
+ * que falta para o alvo. Cada aporte previsto entra no guardado dos meses
+ * seguintes, então a meta automática não cresce artificialmente.
+ */
+export function plannedContributions(
+  goals: Goal[],
+  contributions: Contribution[],
+  targets: GoalTarget[],
+  from: Competence,
+  count: number,
+): PlannedContribution[] {
+  const out: PlannedContribution[] = [];
+  for (const goal of goals) {
+    if (goal.status !== "active") continue;
+    const simulated = contributions.filter((c) => c.goalId === goal.id);
+    for (let i = 0; i < count; i++) {
+      const m = addMonths(from, i);
+      const target = monthTarget(goal, simulated, targets, m).amountCents;
+      if (target == null) continue;
+      const remaining = goal.targetCents - savedCents(goal, simulated);
+      const pending = Math.min(remaining, target - contributedIn(goal.id, simulated, m));
+      if (pending <= 0) continue;
+      simulated.push({ id: -1 - i, goalId: goal.id, amountCents: pending, competence: m, date: `${m}-01`, fromBankId: null, toBankId: null, note: null });
+      out.push({ goalId: goal.id, name: goal.name, competence: m, amountCents: pending });
+    }
+  }
+  return out;
+}

@@ -62,7 +62,7 @@ function toContribution(row: typeof goalContributions.$inferSelect): Contributio
   };
 }
 
-async function loadGoals(db: Executor, userId: number): Promise<Goal[]> {
+export async function loadGoals(db: Executor, userId: number): Promise<Goal[]> {
   const rows = await db
     .select()
     .from(financialGoals)
@@ -71,7 +71,7 @@ async function loadGoals(db: Executor, userId: number): Promise<Goal[]> {
   return rows.map(toGoal);
 }
 
-async function loadContributions(db: Executor, userId: number): Promise<Contribution[]> {
+export async function loadContributions(db: Executor, userId: number): Promise<Contribution[]> {
   const rows = await db
     .select()
     .from(goalContributions)
@@ -80,7 +80,7 @@ async function loadContributions(db: Executor, userId: number): Promise<Contribu
   return rows.map(toContribution);
 }
 
-async function loadTargets(db: Executor, userId: number): Promise<GoalTarget[]> {
+export async function loadTargets(db: Executor, userId: number): Promise<GoalTarget[]> {
   const rows = await db
     .select({ goalId: goalMonthlyTargets.goalId, competence: goalMonthlyTargets.competence, amount: goalMonthlyTargets.amount })
     .from(goalMonthlyTargets)
@@ -159,31 +159,6 @@ export async function getGoal(db: Db, userId: number, id: number, month: Compete
     schedule: monthTargetSchedule(goal, data.contributions, data.targets, month, 6),
     allocation: list.allocation,
   };
-}
-
-/**
- * Dinheiro das metas no mês para o limite seguro do orçamento: o que já está
- * guardado (reservado do saldo) e o que falta aportar na meta mensal.
- */
-export async function goalsCashForMonth(
-  db: Executor,
-  userId: number,
-  month: Competence,
-): Promise<{ reservedCents: Cents; plannedCents: Cents }> {
-  const [goals, contributions, targets] = await Promise.all([
-    loadGoals(db, userId),
-    loadContributions(db, userId),
-    loadTargets(db, userId),
-  ]);
-  let reservedCents = 0;
-  let plannedCents = 0;
-  for (const g of goals) {
-    if (!holdsReserve(g.status)) continue;
-    const p = goalProgress(g, contributions, targets, month);
-    reservedCents += Math.max(0, p.savedCents);
-    plannedCents += p.monthPendingCents;
-  }
-  return { reservedCents, plannedCents };
 }
 
 // ─── Escritas ────────────────────────────────────────────────────────────────

@@ -1,17 +1,5 @@
 import { daysInMonth, type Competence } from "../../shared/competence";
-import type { MonthIncome } from "./income";
-import { occurrencesFor } from "./materialize";
-import { expenseStatus, type StatusExpense } from "./status";
-import type {
-  BudgetSource,
-  BudgetStatus,
-  CashPosition,
-  Cents,
-  ExpenseType,
-  Recurrence,
-  ResolvedBudget,
-  SafeBasis,
-} from "./types";
+import type { BudgetSource, BudgetStatus, CashPosition, Cents, ExpenseType, ResolvedBudget, SafeBasis } from "./types";
 
 /**
  * Orçamento (docs/PLANO-EVOLUCAO.md, Fase 6): funções puras e determinísticas.
@@ -79,7 +67,7 @@ export function resolveBudget(
   };
 }
 
-// ─── Caixa do mês (entradas e saídas pendentes) ──────────────────────────────
+// ─── Dias restantes ──────────────────────────────────────────────────────────
 
 /**
  * Dias que ainda restam para gastar na competência `m`, contando hoje:
@@ -91,73 +79,6 @@ export function daysRemaining(m: Competence, today: string): number {
   const total = daysInMonth(m);
   if (m > current) return total;
   return total - parseInt(today.slice(8, 10), 10) + 1;
-}
-
-/**
- * Entradas do mês corrente ainda não recebidas que entram nas contas:
- * - renda fixa (override do mês, ou líquido + outras): pendente só se o dia do
- *   salário ainda não chegou (sem dia informado, considera já recebida);
- * - receitas não recebidas e não restritas, confirmadas ou previstas. As
- *   marcadas como estimativa ficam de fora (o limite seguro é conservador).
- * Benefício restrito (vale) nunca entra: não está no saldo bancário.
- */
-export function pendingInflows(income: MonthIncome, today: string): Cents {
-  const current = today.slice(0, 7);
-  let total = 0;
-  if (income.month > current) total += income.baseCents;
-  else if (income.month === current && income.salaryDate != null && income.salaryDate > today) total += income.baseCents;
-  if (income.month >= current) {
-    for (const r of income.revenues) {
-      if (r.received || r.isRestricted || r.status === "estimado") continue;
-      total += r.amountCents;
-    }
-  }
-  return total;
-}
-
-export type CashExpense = StatusExpense & { valueCents: Cents; paidWithBenefit: boolean };
-
-/** Fatura de um cartão que vence no mês: o que falta pagar e a previsão das recorrências ainda não lançadas. */
-export type CashInvoice = { remainingCents: Cents; forecastCents: Cents };
-
-/**
- * Obrigações do mês `m` ainda não pagas (sem a linha do orçamento variável):
- * - despesas com status confirmado (0.3), exceto as pagas com benefício;
- *   crédito de cartão não entra sozinho (R1);
- * - faturas que vencem no mês: total − pago, mais a previsão das recorrências;
- * - recorrências fora de cartão ainda não lançadas no mês (nem puladas).
- * Desconto em folha nunca é saída (R4).
- */
-export function pendingOutflows(
-  m: Competence,
-  today: string,
-  data: {
-    expenses: CashExpense[];
-    invoices: CashInvoice[];
-    recurrences: Recurrence[];
-    /** "recurrenceId|mês" já lançados em expenses. */
-    materialized: ReadonlySet<string>;
-    /** "recurrenceId|mês" pulados. */
-    skipped: ReadonlySet<string>;
-    /** Ids das contas que são cartão: recorrência no crédito delas vai pela fatura. */
-    cardIds: ReadonlySet<number>;
-  },
-): Cents {
-  let total = 0;
-  for (const e of data.expenses) {
-    if (e.paidWithBenefit) continue;
-    if (expenseStatus(e, today) === "confirmado") total += e.valueCents;
-  }
-  for (const inv of data.invoices) total += Math.max(0, inv.remainingCents) + Math.max(0, inv.forecastCents);
-  for (const r of data.recurrences) {
-    if (r.paidWithBenefit) continue;
-    if (r.paymentType === "credit" && r.bankId != null && data.cardIds.has(r.bankId)) continue;
-    const key = `${r.id}|${m}`;
-    if (data.materialized.has(key) || data.skipped.has(key) || !occurrencesFor(r, m)) continue;
-    // Mesmo com o dia já passado: nunca foi lançada, então ainda é uma obrigação (conservador)
-    total += r.amountCents;
-  }
-  return total;
 }
 
 // ─── Status do orçamento ─────────────────────────────────────────────────────

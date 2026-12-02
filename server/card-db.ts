@@ -190,7 +190,7 @@ export function summarize(card: CardCycle, c: Competence, t: InvoiceTotals, toda
 }
 
 /** Limite disponível do cartão (null se o limite não foi informado). */
-async function cardAvailableLimit(db: Executor, userId: number, card: Card, today: string): Promise<Cents | null> {
+export async function cardAvailableLimit(db: Executor, userId: number, card: Card, today: string): Promise<Cents | null> {
   if (card.creditLimit == null) return null;
   const totals = await invoiceTotalsByCompetence(db, userId, card);
   const invoices = [...totals].map(([competence, t]) => ({

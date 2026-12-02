@@ -1,0 +1,269 @@
+import { and, eq, gte, inArray, isNotNull, lte } from "drizzle-orm";
+import { banks, budgets, expenses } from "../drizzle/schema";
+import { addMonths, monthDiff, monthRange, type Competence } from "../shared/competence";
+import { toCents } from "../shared/money";
+import { loadBudgetExpenses, loadResolvedBudget, loadResolvedBudgets } from "./budget-db";
+import { cardAvailableLimit, listInvoices } from "./card-db";
+import type { Db } from "./db";
+import { computeAlerts } from "./finance/alerts";
+import { budgetStatus } from "./finance/budget";
+import {
+  loadDeductions,
+  loadIncomeProfile,
+  loadOpenInstallmentRows,
+  loadRecurrences,
+  loadRecurrenceSkips,
+  loadRevenueReceipts,
+  loadRevenues,
+} from "./finance/loader";
+import { currentBudgetStatus, projectMonths, realBalanceCents } from "./finance/projection";
+import type { Alert, BudgetStatus, Cents, FinanceSnapshot, ProjectionMonth, SnapshotBank, SnapshotInvoice } from "./finance/types";
+import { loadContributions, loadGoals, loadTargets } from "./goal-db";
+
+/**
+ * Serviço central de planejamento (docs/PLANO-EVOLUCAO.md, Fase 5).
+ * loadSnapshot é a leitura do banco; projeção, alertas e o caixa do limite
+ * seguro (Fase 6) são funções puras de server/finance/ sobre o snapshot.
+ * Tudo filtrado por userId.
+ */
+
+/** Horizonte dos alertas quando ninguém pede um período. */
+export const ALERTS_HORIZON_MONTHS = 12;
+
+/**
+ * Lê tudo o que a projeção de `count` competências a partir do mês de hoje
+ * precisa. Despesas: de 2 meses antes (compras no crédito vencem até 2 meses
+ * depois) até a última competência (no mínimo o mês seguinte, o último que
+ * pode ter recorrências lançadas).
+ */
+export async function loadSnapshot(db: Db, userId: number, today: string, count: number): Promise<FinanceSnapshot> {
+  const current = today.slice(0, 7);
+  const n = Math.max(1, count);
+  const months = monthRange(current, n);
+  const last = months[n - 1];
+  const expensesTo = last > addMonths(current, 1) ? last : addMonths(current, 1);
+
+  const [
+    bankRows,
+    income,
+    deductions,
+    revenues,
+    revenueReceipts,
+    overrides,
+    expenseRows,
+    recurrences,
+    installments,
+    resolvedBudgets,
+    goals,
+    contributions,
+    goalTargets,
+  ] = await Promise.all([
+    db.select().from(banks).where(eq(banks.userId, userId)),
+    loadIncomeProfile(db, userId),
+    loadDeductions(db, userId),
+    loadRevenues(db, userId),
+    loadRevenueReceipts(db, userId),
+    db
+      .select({ month: budgets.month, incomeOverride: budgets.incomeOverride })
+      .from(budgets)
+      .where(and(eq(budgets.userId, userId), inArray(budgets.month, months), isNotNull(budgets.incomeOverride))),
+    db
+      .select({
+        id: expenses.id,
+        name: expenses.name,
+        category: expenses.category,
+        month: expenses.month,
+        date: expenses.date,
+        value: expenses.value,
+        paid: expenses.paid,
+        balanceApplied: expenses.balanceApplied,
+        paidWithBenefit: expenses.paidWithBenefit,
+        paymentType: expenses.paymentType,
+        expenseType: expenses.expenseType,
+        bankId: expenses.bankId,
+        bank: expenses.bank,
+        recurrenceId: expenses.recurrenceId,
+        installmentNumber: expenses.installmentNumber,
+        installmentTotal: expenses.installmentTotal,
+      })
+      .from(expenses)
+      .where(and(eq(expenses.userId, userId), gte(expenses.month, addMonths(current, -2)), lte(expenses.month, expensesTo))),
+    loadRecurrences(db, userId),
+    loadOpenInstallmentRows(db, userId, current),
+    loadResolvedBudgets(db, userId, months),
+    loadGoals(db, userId),
+    loadContributions(db, userId),
+    loadTargets(db, userId),
+  ]);
+
+  // Cartão: marcado como crédito ou com limite (mesma regra de card.getSummaries)
+  const cards = bankRows.filter((b) => b.isCredit || b.creditLimit != null);
+  const cardIds = new Set(cards.map((c) => c.id));
+  const cardNames = new Set(cards.map((c) => c.name));
+
+  const [recurrenceSkips, cardData] = await Promise.all([
+    loadRecurrenceSkips(db, recurrences.map((r) => r.id), current),
+    Promise.all(
+      cards.map(async (card) => {
+        const [invoices, availableLimitCents] = await Promise.all([
+          listInvoices(db, userId, card.id, current, n, today),
+          cardAvailableLimit(db, userId, card, today),
+        ]);
+        return { card, invoices, availableLimitCents };
+      }),
+    ),
+  ]);
+  const available = new Map(cardData.map((c) => [c.card.id, c.availableLimitCents]));
+
+  const snapshotBanks: SnapshotBank[] = bankRows.map((b) => ({
+    id: b.id,
+    name: b.name,
+    isCard: cardIds.has(b.id),
+    isCredit: b.isCredit,
+    balanceCents: b.debitBalance == null ? null : toCents(b.debitBalance),
+    balanceUpdatedAt: b.balanceUpdatedAt ? b.balanceUpdatedAt.toISOString() : null,
+    creditLimitCents: b.creditLimit == null ? null : toCents(b.creditLimit),
+    availableLimitCents: available.get(b.id) ?? null,
+  }));
+
+  const invoices: SnapshotInvoice[] = cardData.flatMap(({ card, invoices }) =>
+    invoices.map((inv) => ({
+      bankId: card.id,
+      competence: inv.competence,
+      totalCents: inv.totalCents,
+      paidCents: inv.paidCents,
+      remainingCents: inv.remainingCents,
+      forecastCents: inv.forecastCents,
+      dueDate: inv.dueDate,
+    })),
+  );
+
+  return {
+    today,
+    fromMonth: current,
+    months: n,
+    banks: snapshotBanks,
+    income,
+    deductions,
+    revenues,
+    revenueReceipts,
+    incomeOverrides: Object.fromEntries(overrides.map((o) => [o.month, toCents(o.incomeOverride)])),
+    expenses: expenseRows.map((e) => ({
+      id: e.id,
+      name: e.name,
+      category: e.category,
+      month: e.month,
+      date: e.date,
+      valueCents: toCents(e.value),
+      paid: e.paid ?? false,
+      balanceApplied: e.balanceApplied,
+      paidWithBenefit: e.paidWithBenefit,
+      paymentType: e.paymentType,
+      expenseType: e.expenseType,
+      bankId: e.bankId,
+      recurrenceId: e.recurrenceId,
+      installmentNumber: e.installmentNumber,
+      installmentTotal: e.installmentTotal,
+      // Crédito de um cartão conta pela fatura (mesma regra de card-db.cardExpensesWhere)
+      onCard:
+        e.paymentType === "credit" &&
+        (e.bankId != null ? cardIds.has(e.bankId) : e.bank != null && cardNames.has(e.bank)),
+    })),
+    recurrences,
+    recurrenceSkips,
+    installments,
+    invoices,
+    budgets: resolvedBudgets,
+    goals,
+    contributions,
+    goalTargets,
+  };
+}
+
+export type ProjectionResult = {
+  today: string;
+  currentMonth: Competence;
+  from: Competence;
+  /** Alguma conta tem saldo informado? Sem saldo, a projeção parte de R$ 0. */
+  hasBalance: boolean;
+  realBalanceCents: Cents;
+  months: ProjectionMonth[];
+  alerts: Alert[];
+  summary: {
+    totalInCents: Cents;
+    totalOutCents: Cents;
+    goalContributionsCents: Cents;
+    finalClosingCents: Cents;
+    finalFreeCents: Cents;
+    lowest: { month: Competence; closingCents: Cents };
+    deficitMonths: Competence[];
+    negativeMonths: Competence[];
+  };
+};
+
+/** Projeção de `count` meses a partir de `from` (≥ mês atual), com os alertas do período. */
+export async function getProjection(
+  db: Db,
+  userId: number,
+  today: string,
+  from: Competence,
+  count: number,
+): Promise<ProjectionResult> {
+  const current = today.slice(0, 7);
+  const total = monthDiff(current, from) + count;
+  const s = await loadSnapshot(db, userId, today, total);
+  const all = projectMonths(s, current, total);
+  const alerts = computeAlerts(s, all, currentBudgetStatus(s, all[0]));
+  const months = all.filter((m) => m.month >= from);
+  const real = realBalanceCents(s.banks);
+  const lastMonth = months[months.length - 1];
+
+  return {
+    today,
+    currentMonth: current,
+    from,
+    hasBalance: real != null,
+    realBalanceCents: real ?? 0,
+    months,
+    alerts,
+    summary: {
+      totalInCents: months.reduce((sum, m) => sum + m.inCents, 0),
+      totalOutCents: months.reduce((sum, m) => sum + m.outCents, 0),
+      goalContributionsCents: months.reduce((sum, m) => sum + m.goalContributionsCents, 0),
+      finalClosingCents: lastMonth.closingCents,
+      finalFreeCents: lastMonth.freeCents,
+      lowest: months.reduce(
+        (low, m) => (m.closingCents < low.closingCents ? { month: m.month, closingCents: m.closingCents } : low),
+        { month: months[0].month, closingCents: months[0].closingCents },
+      ),
+      deficitMonths: months.filter((m) => m.deficit).map((m) => m.month),
+      negativeMonths: months.filter((m) => m.negative).map((m) => m.month),
+    },
+  };
+}
+
+/** Alertas dos próximos ALERTS_HORIZON_MONTHS meses (a partir do mês atual). */
+export async function getAlerts(db: Db, userId: number, today: string): Promise<Alert[]> {
+  const current = today.slice(0, 7);
+  const s = await loadSnapshot(db, userId, today, ALERTS_HORIZON_MONTHS);
+  const months = projectMonths(s, current, ALERTS_HORIZON_MONTHS);
+  return computeAlerts(s, months, currentBudgetStatus(s, months[0]));
+}
+
+/**
+ * Status do orçamento da competência. No mês atual o caixa do limite seguro
+ * vem da projeção (mesmas regras, nunca diverge); nos demais não há caixa.
+ */
+export async function getBudgetStatus(db: Db, userId: number, month: Competence, today: string): Promise<BudgetStatus> {
+  const current = today.slice(0, 7);
+  if (month === current) {
+    const s = await loadSnapshot(db, userId, today, 1);
+    const status = currentBudgetStatus(s, projectMonths(s, current, 1)[0]);
+    if (status) return status;
+  }
+  const [resolved, monthExpenses] = await Promise.all([
+    loadResolvedBudget(db, userId, month),
+    loadBudgetExpenses(db, userId, month),
+  ]);
+  return budgetStatus(resolved, monthExpenses, null, today);
+}

@@ -1,7 +1,7 @@
 import { addMonths, monthDiff, type Competence } from "../../shared/competence";
 import { parseQuantity } from "../../shared/expense-utils";
 import { splitInstallments } from "../../shared/money";
-import type { Cents, Deduction, InstallmentRow, Recurrence } from "./types";
+import type { Cents, Deduction, InstallmentRow, Recurrence, RecurrenceOccurrence } from "./types";
 import { isEndPending } from "./income";
 
 /**
@@ -278,4 +278,48 @@ export function summarizeDebts(
     monthlyCents: known.reduce((s, k) => s + k.monthly, 0),
     freedSchedule: freedSchedule(known.map((k) => ({ freedFromMonth: k.freedFromMonth, monthlyCents: k.monthly }))),
   };
+}
+
+/**
+ * Dívidas de recorrências com término em `asOf`, a partir das ocorrências já
+ * lançadas e dos meses pulados ("recurrenceId|mês").
+ */
+export function recurrenceDebts(
+  recurrences: Recurrence[],
+  asOf: Competence,
+  occurrences: RecurrenceOccurrence[],
+  skips: ReadonlySet<string>,
+): RecurrenceDebt[] {
+  return recurrences
+    .filter((r) => r.active && r.endMonth != null && r.endMonth >= asOf)
+    .map((r) => {
+      const materialized = new Map(
+        occurrences
+          .filter((o) => o.recurrenceId === r.id && o.month >= asOf)
+          .map((o) => [o.month, { valueCents: o.valueCents, paid: o.paid }]),
+      );
+      const skipped = new Set<Competence>();
+      for (let m = asOf; m <= r.endMonth!; m = addMonths(m, 1)) if (skips.has(`${r.id}|${m}`)) skipped.add(m);
+      return recurrenceDebt(r, asOf, materialized, skipped);
+    })
+    .filter((d): d is RecurrenceDebt => d != null);
+}
+
+/** Dívidas em `asOf`: parcelamentos, recorrências com término e consignados (planning.getDebts e projeção). */
+export function debtsAt(
+  asOf: Competence,
+  data: {
+    installments: InstallmentRow[];
+    recurrences: Recurrence[];
+    occurrences: RecurrenceOccurrence[];
+    skips: ReadonlySet<string>;
+    deductions: Deduction[];
+  },
+): DebtsSummary {
+  return summarizeDebts(
+    asOf,
+    groupStatuses(data.installments, asOf),
+    recurrenceDebts(data.recurrences, asOf, data.occurrences, data.skips),
+    deductionDebts(data.deductions, asOf),
+  );
 }
