@@ -331,6 +331,7 @@ export async function createExpense(
           bankId,
           paymentType: data.paymentType ?? null,
           expenseType: data.expenseType ?? null,
+          debtorId: data.debtorId ?? null,
           ...installmentColumns(groupId, plan, n),
         });
       }
@@ -417,7 +418,10 @@ export async function updateExpense(
         userId,
         and(eq(expenses.installmentGroupId, old.installmentGroupId), gte(expenses.installmentNumber, old.installmentNumber)),
       );
-      for (const row of rows) await updateRowInTx(tx, userId, row, row.id === old.id ? own : shared);
+      for (const row of rows) {
+        if (row.id === old.id) await updateRowInTx(tx, userId, row, own);
+        else await updateRowInTx(tx, userId, row, shared, { propagated: true });
+      }
       return true;
     }
 
@@ -514,6 +518,7 @@ function installmentCopy(source: DbExpense, groupId: string, plan: InstallmentPl
     bankId: source.bankId,
     paymentType: source.paymentType,
     expenseType: source.expenseType,
+    debtorId: source.debtorId,
     ...installmentColumns(groupId, plan, n),
   };
 }

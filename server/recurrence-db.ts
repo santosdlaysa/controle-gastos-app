@@ -145,7 +145,8 @@ async function rowPatchFor(tx: DbTx, userId: number, c: RecurrenceChanges): Prom
 /**
  * Aplica `changes` à recorrência a partir da competência `fromMonth`
  * ("esta e as próximas"):
- * - se `fromMonth` é o início da regra (ou antes), altera a própria regra;
+ * - se `fromMonth` é o início da regra (ou antes), ou se só o término muda,
+ *   altera a própria regra;
  * - senão DIVIDE: a regra antiga termina em fromMonth − 1 e uma regra nova
  *   começa em fromMonth com os valores novos (e o término antigo, salvo se
  *   `changes.endMonth` vier).
@@ -171,8 +172,15 @@ export async function applyRecurrenceChanges(
   const endMonth = changes.endMonth !== undefined ? changes.endMonth : rec.endMonth;
   assertEndAfterStart(from, endMonth);
 
+  // Só o término muda (ou nada muda): altera a própria regra, sem dividir.
+  // Ex.: "Encerrar após este mês" na tela de dívidas.
+  const { endMonth: _end, ...valueChanges } = toColumns(changes);
+  const changesValues = Object.entries(valueChanges).some(
+    ([key, value]) => rec[key as keyof typeof valueChanges] !== value,
+  );
+
   let targetId = rec.id;
-  if (from === rec.startMonth) {
+  if (from === rec.startMonth || !changesValues) {
     await tx
       .update(expenseRecurrences)
       .set({ ...toColumns(changes), updatedAt: new Date() })
@@ -209,7 +217,7 @@ export async function applyRecurrenceChanges(
     const rowPatch: ExpenseRowPatch = row.paid ? {} : { ...patch };
     if (!row.paid && changes.dayOfMonth !== undefined) rowPatch.date = occurrenceDate(row.month, changes.dayOfMonth);
     if (targetId !== rec.id) rowPatch.recurrenceId = targetId;
-    if (Object.keys(rowPatch).length > 0) await updateRowInTx(tx, userId, row, rowPatch);
+    if (Object.keys(rowPatch).length > 0) await updateRowInTx(tx, userId, row, rowPatch, { propagated: true });
   }
 
   // Término antecipado: ocorrências não pagas depois do novo término saem

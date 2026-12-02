@@ -48,8 +48,19 @@ export async function upsertBank(tx: DbTx, userId: number, name: string): Promis
  * que foi descontado do saldo e reaplica com os dados novos. Uma despesa ainda
  * não aplicada só passa a descontar quando a edição muda o banco ou o tipo de
  * pagamento para débito.
+ *
+ * `propagated`: a linha recebe a alteração de outra (parcelas seguintes em
+ * "esta e as próximas", ocorrências de uma recorrência). Parcelas e
+ * ocorrências materializadas não descontam do saldo (PLANO 0.7): só
+ * reaplica o que já estava descontado, nunca passa a descontar.
  */
-export async function updateRowInTx(tx: DbTx, userId: number, old: DbExpense, data: ExpenseRowPatch): Promise<void> {
+export async function updateRowInTx(
+  tx: DbTx,
+  userId: number,
+  old: DbExpense,
+  data: ExpenseRowPatch,
+  { propagated = false }: { propagated?: boolean } = {},
+): Promise<void> {
   const bankId =
     data.bank === undefined ? undefined : data.bank ? await upsertBank(tx, userId, data.bank) : null;
 
@@ -62,7 +73,7 @@ export async function updateRowInTx(tx: DbTx, userId: number, old: DbExpense, da
     (data.bank !== undefined && data.bank !== old.bank) ||
     (data.paymentType !== undefined && data.paymentType !== old.paymentType);
   const balanceApplied =
-    isDebitWithBank(next) && (old.balanceApplied || paymentOrBankChanged)
+    isDebitWithBank(next) && (old.balanceApplied || (paymentOrBankChanged && !propagated))
       ? await adjustDebitBalance(tx, userId, next.bank, -toCents(next.value))
       : false;
 
