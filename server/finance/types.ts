@@ -101,3 +101,67 @@ export type InstallmentRow = {
   bank: string | null;
   paymentType: PaymentType | null;
 };
+
+// ─── Orçamento (Fase 6) ───────────────────────────────────────────────────────
+
+/** De onde veio um valor de orçamento: ajuste do mês ou padrão (todo mês). */
+export type BudgetSource = "month" | "default";
+
+/** Orçamento da competência já resolvido (ajuste do mês sobre o padrão). */
+export type ResolvedBudget = {
+  month: Competence;
+  totalBudgetCents: Cents | null;
+  totalSource: BudgetSource | null;
+  variableBudgetCents: Cents | null;
+  variableSource: BudgetSource | null;
+  safetyMarginCents: Cents;
+  categories: { category: string; budgetCents: Cents; source: BudgetSource }[];
+};
+
+/** Dinheiro do mês usado no limite seguro (todos os campos em centavos). */
+export type CashPosition = {
+  /** Σ saldo das contas não-cartão com saldo informado; null se nenhuma tem saldo. */
+  realBalanceCents: Cents | null;
+  /** Receitas confirmadas/previstas do mês ainda não recebidas (fora benefício restrito). */
+  pendingInCents: Cents;
+  /** Obrigações do mês ainda não pagas: despesas, faturas e recorrências (sem o orçamento variável). */
+  pendingOutCents: Cents;
+  /** Aportes de meta planejados para o mês (Fase 7; 0 até lá). */
+  plannedGoalsCents: Cents;
+};
+
+/** Como o limite seguro foi calculado. */
+export type SafeBasis = "cash_and_budget" | "cash" | "budget" | "none" | "closed";
+
+export type BudgetStatus = {
+  month: Competence;
+  totalBudgetCents: Cents | null;
+  totalSource: BudgetSource | null;
+  totalSpentCents: Cents;
+  /** Total − gasto (pode ser negativo); null sem orçamento total. */
+  totalRemainingCents: Cents | null;
+  /** Gastos que não são variáveis (compromissos fixos e sem tipo). */
+  fixedSpentCents: Cents;
+  variableBudgetCents: Cents | null;
+  variableSource: BudgetSource | null;
+  variableSpentCents: Cents;
+  variableRemainingCents: Cents;
+  safetyMarginCents: Cents;
+  /** Caixa disponível do mês (saldo + entradas − saídas − metas − margem); null quando não calculado. */
+  cashAvailableCents: Cents | null;
+  cash: CashPosition | null;
+  safeBasis: SafeBasis;
+  safeToSpendCents: Cents;
+  dailyLimitCents: Cents;
+  weeklyLimitCents: Cents;
+  daysRemaining: number;
+  exceeded: boolean;
+  categories: {
+    category: string;
+    budgetCents: Cents | null;
+    spentCents: Cents;
+    remainingCents: Cents | null;
+    source: BudgetSource | null;
+    exceeded: boolean;
+  }[];
+};

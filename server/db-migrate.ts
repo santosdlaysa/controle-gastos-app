@@ -561,6 +561,59 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
       WHERE e."bankId" IS NULL AND e.bank IS NOT NULL AND b."userId" = e."userId" AND b.name = e.bank
     `);
 
+    // ─── Fase 6: orçamento padrão (todo mês) + ajuste do mês ─────────────────
+    await sql`
+      CREATE TABLE IF NOT EXISTS budget_defaults (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL UNIQUE,
+        "totalBudget" numeric(12,2),
+        "variableBudget" numeric(12,2),
+        "safetyMargin" numeric(12,2) NOT NULL DEFAULT 0,
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS category_budget_defaults (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        category varchar(100) NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS cat_budget_defaults_user_cat_idx
+      ON category_budget_defaults ("userId", category)
+    `;
+    // NULL = usa o padrão
+    await sql`ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "variableBudget" numeric(12,2)`;
+
+    // O orçamento era só por mês e "sumia" ao virar o mês: o último limite
+    // total (> 0) e os últimos limites por categoria viram o padrão. Só para
+    // quem ainda não tem padrão; não apaga nem altera os meses.
+    await runOnce("2026-12-budget-defaults", async (tx) => {
+      await tx`
+        INSERT INTO budget_defaults ("userId", "totalBudget")
+        SELECT DISTINCT ON (b."userId") b."userId", b."totalBudget"
+        FROM budgets b
+        WHERE b."totalBudget" > 0
+          AND NOT EXISTS (SELECT 1 FROM budget_defaults d WHERE d."userId" = b."userId")
+        ORDER BY b."userId", b.month DESC
+        ON CONFLICT ("userId") DO NOTHING
+      `;
+      await tx`
+        INSERT INTO category_budget_defaults ("userId", category, amount)
+        SELECT c."userId", c.category, c.amount
+        FROM category_budgets c
+        JOIN (
+          SELECT "userId", max(month) AS month FROM category_budgets WHERE amount > 0 GROUP BY "userId"
+        ) last ON last."userId" = c."userId" AND last.month = c.month
+        WHERE c.amount > 0
+          AND NOT EXISTS (SELECT 1 FROM category_budget_defaults d WHERE d."userId" = c."userId")
+        ON CONFLICT ("userId", category) DO NOTHING
+      `;
+    });
+
     console.log("[db-migrate] Schema OK");
   } catch (err) {
     console.error("[db-migrate] Falha ao aplicar schema:", err);

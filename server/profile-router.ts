@@ -8,6 +8,8 @@ import {
   incomes,
   budgets,
   categoryBudgets,
+  budgetDefaults,
+  categoryBudgetDefaults,
   uberEarnings,
   banks,
   debtors,
@@ -57,6 +59,8 @@ export const profileRouter = router({
         await tx.delete(revenues).where(eq(revenues.userId, userId));
         await tx.delete(budgets).where(eq(budgets.userId, userId));
         await tx.delete(categoryBudgets).where(eq(categoryBudgets.userId, userId));
+        await tx.delete(budgetDefaults).where(eq(budgetDefaults.userId, userId));
+        await tx.delete(categoryBudgetDefaults).where(eq(categoryBudgetDefaults.userId, userId));
         await tx.delete(uberEarnings).where(eq(uberEarnings.userId, userId));
         await tx.delete(creditCardPayments).where(eq(creditCardPayments.userId, userId));
         await tx.delete(creditCardInvoices).where(eq(creditCardInvoices.userId, userId));

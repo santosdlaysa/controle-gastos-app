@@ -388,6 +388,8 @@ export const budgets = pgTable(
     month: varchar("month", { length: 7 }).notNull(),
     totalBudget: numeric("totalBudget", { precision: 10, scale: 2 }).default("0"),
     incomeOverride: numeric("incomeOverride", { precision: 10, scale: 2 }),
+    /** Ajuste do mês do orçamento de gastos variáveis; NULL = usa o padrão (budget_defaults). */
+    variableBudget: numeric("variableBudget", { precision: 12, scale: 2 }),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
   },
   (t) => [uniqueIndex("budgets_user_month_idx").on(t.userId, t.month)],
@@ -413,6 +415,39 @@ export const categoryBudgets = pgTable(
 
 export type DbCategoryBudget = typeof categoryBudgets.$inferSelect;
 export type InsertCategoryBudget = typeof categoryBudgets.$inferInsert;
+
+// ─── budget_defaults / category_budget_defaults ──────────────────────────────
+
+/**
+ * Orçamento padrão (vale para todo mês). budgets/category_budgets guardam só
+ * os ajustes de um mês específico (docs/PLANO-EVOLUCAO.md, Fase 6).
+ */
+export const budgetDefaults = pgTable("budget_defaults", {
+  id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+  userId: integer("userId").notNull().unique(),
+  totalBudget: numeric("totalBudget", { precision: 12, scale: 2 }),
+  /** Orçamento só para despesas variáveis (fora dos compromissos fixos). */
+  variableBudget: numeric("variableBudget", { precision: 12, scale: 2 }),
+  /** Margem de segurança descontada do limite seguro de consumo. */
+  safetyMargin: numeric("safetyMargin", { precision: 12, scale: 2 }).default("0").notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+});
+
+export type DbBudgetDefaults = typeof budgetDefaults.$inferSelect;
+
+export const categoryBudgetDefaults = pgTable(
+  "category_budget_defaults",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    category: varchar("category", { length: 100 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("cat_budget_defaults_user_cat_idx").on(t.userId, t.category)],
+);
+
+export type DbCategoryBudgetDefault = typeof categoryBudgetDefaults.$inferSelect;
 
 // ─── uber_earnings ─────────────────────────────────────────────────────────────
 
