@@ -18,6 +18,7 @@ import { ScreenContainer } from '@/components/screen-container';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { parseBRL } from '@/shared/money';
 
 const ONBOARDING_DISMISSED_KEY = 'onboarding_checklist_dismissed';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -97,9 +98,11 @@ export default function OnboardingScreen() {
   }
 
   async function handleSaveIncome() {
-    const salaryNum = parseFloat(salary.replace(',', '.')) || 0;
-    const valeNum = parseFloat(vale.replace(',', '.')) || 0;
-    const otherNum = parseFloat(other.replace(',', '.')) || 0;
+    const [salaryNum, valeNum, otherNum] = [salary, vale, other].map((v) => (v.trim() ? parseBRL(v) : 0));
+    if (salaryNum == null || valeNum == null || otherNum == null) {
+      Alert.alert('Erro', 'Informe valores como 1.500,00.');
+      return;
+    }
     if (salaryNum < 0 || valeNum < 0 || otherNum < 0) {
       Alert.alert('Erro', 'Os valores não podem ser negativos.');
       return;

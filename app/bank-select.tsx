@@ -3,6 +3,7 @@ import { ScreenContainer } from '@/components/screen-container';
 import { useColors } from '@/hooks/use-colors';
 import { setSelectedBank } from '@/lib/selected-bank';
 import { trpc } from '@/lib/trpc';
+import { parseBRL, toMoneyInput } from '@/shared/money';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
 import {
@@ -103,15 +104,15 @@ function LimitsModal({
 
   // Sync fields when bank changes
   useState(() => {
-    setCreditInput(bank?.creditLimit ? parseFloat(bank.creditLimit).toFixed(2) : '');
-    setDebitInput(bank?.debitBalance ? parseFloat(bank.debitBalance).toFixed(2) : '');
+    setCreditInput(bank?.creditLimit ? toMoneyInput(Number(bank.creditLimit)) : '');
+    setDebitInput(bank?.debitBalance ? toMoneyInput(Number(bank.debitBalance)) : '');
   });
 
   async function handleSave() {
-    const credit = creditInput.trim() ? parseFloat(creditInput.replace(',', '.')) : null;
-    const debit = debitInput.trim() ? parseFloat(debitInput.replace(',', '.')) : null;
-    if ((credit !== null && isNaN(credit)) || (debit !== null && isNaN(debit))) {
-      Alert.alert('Erro', 'Digite valores numéricos válidos.');
+    const credit = creditInput.trim() ? parseBRL(creditInput) : null;
+    const debit = debitInput.trim() ? parseBRL(debitInput) : null;
+    if ((creditInput.trim() && (credit == null || credit < 0)) || (debitInput.trim() && debit == null)) {
+      Alert.alert('Erro', 'Digite valores válidos, como 1.500,00.');
       return;
     }
     setSaving(true);

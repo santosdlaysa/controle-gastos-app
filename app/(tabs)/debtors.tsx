@@ -16,6 +16,7 @@ import { useColors } from '@/hooks/use-colors';
 import { ScreenContainer } from '@/components/screen-container';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
+import { fromCents, parseBRL, toCents } from '@/shared/money';
 
 function fmt(v: number) {
   return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -48,7 +49,7 @@ export default function DebtorsScreen() {
   const [amountInput, setAmountInput] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const totalOwed = debtors.reduce((sum, d) => sum + parseFloat(String(d.totalOwed)), 0);
+  const totalOwed = fromCents(debtors.reduce((sum, d) => sum + toCents(d.totalOwed), 0));
 
   function openCreate() {
     setNameInput('');
@@ -85,7 +86,8 @@ export default function DebtorsScreen() {
       if (modalMode.type === 'create') {
         const trimName = nameInput.trim();
         if (!trimName) { Alert.alert('Nome obrigatório'); return; }
-        const amount = parseFloat(amountInput.replace(',', '.')) || 0;
+        const amount = amountInput.trim() ? parseBRL(amountInput) : 0;
+        if (amount == null || amount < 0) { Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
         await createMutation.mutateAsync({ name: trimName, totalOwed: amount });
         showToast('Devedor cadastrado!');
         closeModal();
@@ -96,14 +98,14 @@ export default function DebtorsScreen() {
         showToast('Nome atualizado!');
         closeModal();
       } else if (modalMode.type === 'add') {
-        const amount = parseFloat(amountInput.replace(',', '.'));
-        if (isNaN(amount) || amount <= 0) { Alert.alert('Valor inválido'); return; }
+        const amount = parseBRL(amountInput);
+        if (amount == null || amount <= 0) { Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
         await updateMutation.mutateAsync({ id: modalMode.id, amount, mode: 'add' });
         showToast('Dívida adicionada!');
         closeModal();
       } else if (modalMode.type === 'subtract') {
-        const amount = parseFloat(amountInput.replace(',', '.'));
-        if (isNaN(amount) || amount <= 0) { Alert.alert('Valor inválido'); return; }
+        const amount = parseBRL(amountInput);
+        if (amount == null || amount <= 0) { Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
         await updateMutation.mutateAsync({ id: modalMode.id, amount, mode: 'subtract' });
         showToast('Pagamento registrado!');
         closeModal();
@@ -121,8 +123,12 @@ export default function DebtorsScreen() {
       { text: 'Cancelar', style: 'cancel' },
       {
         text: 'Excluir', style: 'destructive', onPress: async () => {
-          await deleteMutation.mutateAsync({ id });
-          showToast('Devedor removido', 'info');
+          try {
+            await deleteMutation.mutateAsync({ id });
+            showToast('Devedor removido', 'info');
+          } catch {
+            showToast('Não foi possível remover o devedor.', 'error');
+          }
         },
       },
     ]);

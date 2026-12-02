@@ -6,6 +6,7 @@ import {
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
+import { fromCents, parseBRL, toCents } from '@/shared/money';
 
 function fmt(v: number) {
   return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -41,9 +42,9 @@ export function TransferModal({ visible, fromBank, onClose, onSuccess }: Props) 
 
   async function handleTransfer() {
     if (!toId) { Alert.alert('Erro', 'Selecione a conta de destino'); return; }
-    const value = parseFloat(amount.replace(',', '.'));
-    if (isNaN(value) || value <= 0) { Alert.alert('Erro', 'Digite um valor válido'); return; }
-    if (fromBalance !== null && value > fromBalance) {
+    const value = parseBRL(amount);
+    if (value == null || value <= 0) { Alert.alert('Erro', 'Digite um valor válido'); return; }
+    if (fromBalance !== null && toCents(value) > toCents(fromBalance)) {
       Alert.alert('Saldo insuficiente', `Saldo disponível: R$ ${fmt(fromBalance)}`);
       return;
     }
@@ -168,21 +169,21 @@ export function TransferModal({ visible, fromBank, onClose, onSuccess }: Props) 
 
             {/* Summary */}
             {toId && amount && (() => {
-              const v = parseFloat(amount.replace(',', '.'));
-              if (isNaN(v) || v <= 0) return null;
+              const v = parseBRL(amount);
+              if (v == null || v <= 0) return null;
               const destBal = selectedDest?.debitBalance != null ? parseFloat(String(selectedDest.debitBalance)) : null;
               return (
                 <View style={{ backgroundColor: colors.tint + '12', borderRadius: 12, padding: 14, marginBottom: 20, gap: 6 }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                     <Text style={{ fontSize: 13, color: colors.muted }}>{fromBank.name} após transferência</Text>
                     <Text style={{ fontSize: 13, fontWeight: '700', color: '#EF4444' }}>
-                      R$ {fromBalance !== null ? fmt(fromBalance - v) : '—'}
+                      R$ {fromBalance !== null ? fmt(fromCents(toCents(fromBalance) - toCents(v))) : '—'}
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                     <Text style={{ fontSize: 13, color: colors.muted }}>{selectedDest?.name} após transferência</Text>
                     <Text style={{ fontSize: 13, fontWeight: '700', color: '#22C55E' }}>
-                      R$ {destBal !== null ? fmt(destBal + v) : '—'}
+                      R$ {destBal !== null ? fmt(fromCents(toCents(destBal) + toCents(v))) : '—'}
                     </Text>
                   </View>
                 </View>

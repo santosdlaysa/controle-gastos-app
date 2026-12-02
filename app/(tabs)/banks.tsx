@@ -9,6 +9,7 @@ import { ScreenContainer } from '@/components/screen-container';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
+import { parseBRL } from '@/shared/money';
 
 export default function BanksScreen() {
   const router = useRouter();
@@ -35,16 +36,15 @@ export default function BanksScreen() {
   async function handleCreate() {
     const name = newBankName.trim();
     if (!name) return;
+    const creditLimit = newCreditLimit.trim() ? parseBRL(newCreditLimit) : null;
+    const debitBalance = newDebitBalance.trim() ? parseBRL(newDebitBalance) : null;
+    if ((newCreditLimit.trim() && (creditLimit == null || creditLimit < 0)) || (newDebitBalance.trim() && debitBalance == null)) {
+      Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.');
+      return;
+    }
     setSaving(true);
     try {
-      const creditLimit = newCreditLimit.trim() ? parseFloat(newCreditLimit.replace(',', '.')) : null;
-      const debitBalance = newDebitBalance.trim() ? parseFloat(newDebitBalance.replace(',', '.')) : null;
-      await createBank.mutateAsync({
-        name,
-        isCredit: newIsCredit,
-        creditLimit: creditLimit != null && !isNaN(creditLimit) ? creditLimit : null,
-        debitBalance: debitBalance != null && !isNaN(debitBalance) ? debitBalance : null,
-      });
+      await createBank.mutateAsync({ name, isCredit: newIsCredit, creditLimit, debitBalance });
       setNewBankName('');
       setNewIsCredit(false);
       setNewCreditLimit('');
@@ -67,7 +67,14 @@ export default function BanksScreen() {
         {
           text: 'Remover',
           style: 'destructive',
-          onPress: () => { deleteBank.mutate({ id: item.id }); showToast('Conta removida', 'info'); },
+          onPress: async () => {
+            try {
+              await deleteBank.mutateAsync({ id: item.id });
+              showToast('Conta removida', 'info');
+            } catch {
+              showToast('Não foi possível remover a conta.', 'error');
+            }
+          },
         },
       ]
     );
@@ -224,7 +231,7 @@ export default function BanksScreen() {
                 <TextInput
                   value={newDebitBalance}
                   onChangeText={setNewDebitBalance}
-                  placeholder="Ex: 1500.00"
+                  placeholder="Ex: 1.500,00"
                   placeholderTextColor={colors.muted}
                   keyboardType="decimal-pad"
                   style={{
@@ -243,7 +250,7 @@ export default function BanksScreen() {
                 <TextInput
                   value={newCreditLimit}
                   onChangeText={setNewCreditLimit}
-                  placeholder="Ex: 5000.00"
+                  placeholder="Ex: 5.000,00"
                   placeholderTextColor={colors.muted}
                   keyboardType="decimal-pad"
                   style={{

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { parseBRL, toMoneyInput } from '@/shared/money';
 import {
   Modal,
   View,
@@ -55,7 +56,7 @@ export function UberEarningModal({
       } else {
         setExpenseCategory(earning.category as UberExpenseCategory);
       }
-      setValue(earning.value.toString());
+      setValue(toMoneyInput(earning.value));
     } else {
       setEntryType(defaultEntryType);
       setDescription('');
@@ -72,8 +73,8 @@ export function UberEarningModal({
       Alert.alert('Erro', 'Descrição é obrigatória');
       return;
     }
-    const numValue = parseFloat(value);
-    if (isNaN(numValue) || numValue <= 0) {
+    const numValue = parseBRL(value);
+    if (numValue == null || numValue <= 0) {
       Alert.alert('Erro', 'Valor deve ser um número positivo');
       return;
     }
@@ -252,7 +253,7 @@ export function UberEarningModal({
               <Text className="text-sm font-semibold text-foreground mb-2">Valor (R$)</Text>
               <TextInput
                 className="bg-surface border border-border rounded-lg p-3 text-foreground"
-                placeholder="0.00"
+                placeholder="0,00"
                 placeholderTextColor="#9BA1A6"
                 value={value}
                 onChangeText={setValue}
