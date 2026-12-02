@@ -38,6 +38,21 @@ export async function truncateAll(): Promise<void> {
   await db.execute(sql.raw(`TRUNCATE ${tables} RESTART IDENTITY`));
 }
 
+/** Linhas de todas as tabelas do schema (exceto o registro de backfills): prova de que nada foi gravado. */
+export async function countAll(): Promise<Record<string, number>> {
+  const db = await getDb();
+  if (!db) throw new Error("DB de teste indisponível");
+  const tables = (await db.execute(sql`
+    SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'app_migrations' ORDER BY tablename
+  `)) as unknown as { tablename: string }[];
+  const out: Record<string, number> = {};
+  for (const { tablename } of tables) {
+    const rows = (await db.execute(sql.raw(`SELECT count(*)::int AS n FROM "${tablename}"`))) as unknown as { n: number }[];
+    out[tablename] = rows[0].n;
+  }
+  return out;
+}
+
 /**
  * Antes do arquivo: aplica o schema com o mesmo ensureSchema do boot, DUAS
  * vezes (prova de idempotência), e limpa os dados. Depois: fecha o pool.

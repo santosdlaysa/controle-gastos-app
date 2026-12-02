@@ -304,6 +304,14 @@ export function monthSummary({ s, projection, month, budget, alerts, expenses, o
   };
 }
 
+/** Mês mais à frente que o resumo aceita (o seguinte também precisa caber nos 36 meses da projeção). */
+export const SUMMARY_MAX_MONTHS_AHEAD = 34;
+
+/** Competência aceita pelo resumo: qualquer mês passado e até SUMMARY_MAX_MONTHS_AHEAD à frente. */
+export function summaryMonthAllowed(month: Competence, current: Competence): boolean {
+  return monthDiff(current, month) <= SUMMARY_MAX_MONTHS_AHEAD;
+}
+
 /** Quantos meses a projeção da Home precisa a partir do mês atual para cobrir `month` e o seguinte. */
 export function summaryMonthsNeeded(month: Competence, current: Competence): number {
   return month < current ? 1 : monthDiff(current, month) + 2;

@@ -3,24 +3,10 @@ import { beforeEach, expect, it } from "vitest";
 import type { User } from "../../drizzle/schema";
 import { getDb } from "../../server/db";
 import { addMonths, todayISO } from "../../shared/competence";
-import { callerFor, createTestUser, describeDb, setupTestDb } from "../helpers/test-db";
+import { callerFor, countAll, createTestUser, describeDb, setupTestDb } from "../helpers/test-db";
 
 const NOW = todayISO().slice(0, 7);
 const M1 = addMonths(NOW, 1);
-
-/** Linhas de todas as tabelas do schema (exceto o registro de backfills). */
-async function countAll(): Promise<Record<string, number>> {
-  const db = await getDb();
-  const tables = (await db!.execute(sql`
-    SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'app_migrations' ORDER BY tablename
-  `)) as unknown as { tablename: string }[];
-  const out: Record<string, number> = {};
-  for (const { tablename } of tables) {
-    const rows = (await db!.execute(sql.raw(`SELECT count(*)::int AS n FROM "${tablename}"`))) as unknown as { n: number }[];
-    out[tablename] = rows[0].n;
-  }
-  return out;
-}
 
 describeDb("simulador (router simulation)", () => {
   setupTestDb();

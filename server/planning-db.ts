@@ -9,10 +9,12 @@ import { computeAlerts } from "./finance/alerts";
 import { cardPurchaseMatcher } from "./finance/card";
 import { ensureMonthMaterialized } from "./finance/materialize";
 import { budgetStatus } from "./finance/budget";
+import { debtsAt, type DebtsSummary } from "./finance/installments";
 import {
   loadDeductions,
   loadIncomeProfile,
   loadOpenInstallmentRows,
+  loadRecurrenceActivity,
   loadRecurrences,
   loadRecurrenceSkips,
   loadRevenueReceipts,
@@ -291,10 +293,19 @@ export async function getBudgetStatus(db: Db, userId: number, month: Competence,
  * para os totais baterem com as listas.
  */
 export async function getMonthSummary(db: Db, userId: number, today: string, month: Competence): Promise<MonthSummary> {
+  await ensureMonthMaterialized(db, userId, month, today);
+  await ensureMonthMaterialized(db, userId, addMonths(month, 1), today);
+  return readMonthSummary(db, userId, today, month);
+}
+
+/**
+ * O mesmo resumo SEM lançar recorrências (só lê o banco; usado pelo
+ * assistente, que nunca grava). Recorrências ainda não lançadas ficam fora dos
+ * totais de despesas lançadas, mas entram no saldo previsto pela projeção.
+ */
+export async function readMonthSummary(db: Db, userId: number, today: string, month: Competence): Promise<MonthSummary> {
   const current = today.slice(0, 7);
   const next = addMonths(month, 1);
-  await ensureMonthMaterialized(db, userId, month, today);
-  await ensureMonthMaterialized(db, userId, next, today);
 
   // Alertas sempre olham 12 meses (como planning.getAlerts); mês futuro pode pedir mais
   const count = Math.min(MAX_PROJECTION_MONTHS, Math.max(ALERTS_HORIZON_MONTHS, summaryMonthsNeeded(month, current)));
@@ -324,6 +335,18 @@ export async function getMonthSummary(db: Db, userId: number, today: string, mon
     expenses: expenseRows.map((e) => ({ month: e.month, valueCents: toCents(e.value), paid: e.paid ?? false, onCard: isCardPurchase(e) })),
     overrideCents: overrideRows[0]?.incomeOverride != null ? toCents(overrideRows[0].incomeOverride) : null,
   });
+}
+
+/** Dívidas (parcelamentos, recorrências com término e consignados) em `asOf`, com saldo restante e valor liberado. */
+export async function getDebts(db: Db, userId: number, asOf: Competence): Promise<DebtsSummary> {
+  const [installments, recurrences, deductions] = await Promise.all([
+    loadOpenInstallmentRows(db, userId, asOf),
+    loadRecurrences(db, userId),
+    loadDeductions(db, userId),
+  ]);
+  const finiteIds = recurrences.filter((r) => r.active && r.endMonth != null && r.endMonth >= asOf).map((r) => r.id);
+  const { occurrences, skips } = await loadRecurrenceActivity(db, userId, finiteIds, asOf);
+  return debtsAt(asOf, { installments, recurrences, occurrences, skips, deductions });
 }
 
 export type SimulationResult = ScenarioComparison & {

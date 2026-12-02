@@ -4,7 +4,7 @@ import { userCategories } from "../drizzle/schema";
 import { getDb } from "./db";
 import { eq, and } from "drizzle-orm";
 
-const DEFAULT_CATEGORIES = [
+export const DEFAULT_CATEGORIES = [
   { name: 'transporte', label: 'Transporte', color: '#3B82F6', icon: 'directions-car' },
   { name: 'alimentacao', label: 'Alimentação', color: '#10B981', icon: 'restaurant' },
   { name: 'moradia', label: 'Moradia', color: '#F59E0B', icon: 'home' },

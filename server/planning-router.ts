@@ -3,10 +3,9 @@ import { z } from "zod";
 import { monthDiff, todayISO, zCompetence, type Competence } from "../shared/competence";
 import { protectedProcedure, router } from "./_core/trpc";
 import { getDb, type Db } from "./db";
-import { debtsAt } from "./finance/installments";
-import { loadDeductions, loadOpenInstallmentRows, loadRecurrenceActivity, loadRecurrences } from "./finance/loader";
 import { MAX_PROJECTION_MONTHS } from "./finance/projection";
-import { getAlerts, getMonthSummary, getProjection } from "./planning-db";
+import { SUMMARY_MAX_MONTHS_AHEAD, summaryMonthAllowed } from "./finance/summary";
+import { getAlerts, getDebts, getMonthSummary, getProjection } from "./planning-db";
 
 async function requireDb(): Promise<Db> {
   const db = await getDb();
@@ -29,8 +28,8 @@ export const planningRouter = router({
     .input(z.object({ month: zCompetence }))
     .query(async ({ ctx, input }) => {
       const today = todayISO();
-      if (monthDiff(today.slice(0, 7), input.month) >= MAX_PROJECTION_MONTHS - 1) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: `Escolha um mês até ${MAX_PROJECTION_MONTHS - 2} meses à frente` });
+      if (!summaryMonthAllowed(input.month, today.slice(0, 7))) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Escolha um mês até ${SUMMARY_MAX_MONTHS_AHEAD} meses à frente` });
       }
       return getMonthSummary(await requireDb(), ctx.user.id, today, input.month);
     }),
@@ -70,18 +69,8 @@ export const planningRouter = router({
   getDebts: protectedProcedure
     .input(z.object({ month: zCompetence.optional() }).optional())
     .query(async ({ ctx, input }) => {
-      const db = await requireDb();
-      const userId = ctx.user.id;
       const asOf: Competence = input?.month ?? todayISO().slice(0, 7);
-
-      const [installments, recurrences, deductions] = await Promise.all([
-        loadOpenInstallmentRows(db, userId, asOf),
-        loadRecurrences(db, userId),
-        loadDeductions(db, userId),
-      ]);
-      const finiteIds = recurrences.filter((r) => r.active && r.endMonth != null && r.endMonth >= asOf).map((r) => r.id);
-      const { occurrences, skips } = await loadRecurrenceActivity(db, userId, finiteIds, asOf);
-      return debtsAt(asOf, { installments, recurrences, occurrences, skips, deductions });
+      return getDebts(await requireDb(), ctx.user.id, asOf);
     }),
 });
 

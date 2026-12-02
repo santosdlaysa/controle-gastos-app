@@ -36,6 +36,14 @@ function prune(now: number) {
   }
 }
 
+/**
+ * Conta uma chamada em `key` (janela fixa, mesmo armazenamento do rateLimit
+ * HTTP). Retorna os segundos de espera se passou de `max`; senão null.
+ */
+export function consumeRateLimit(key: string, max: number, windowMs: number): number | null {
+  return hit(key, max, windowMs, Date.now());
+}
+
 /** Zera todos os contadores (usado pelos testes). */
 export function resetRateLimits(): void {
   buckets.clear();

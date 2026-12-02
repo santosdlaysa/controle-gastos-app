@@ -30,6 +30,8 @@ export type Message = {
   content: MessageContent | MessageContent[];
   name?: string;
   tool_call_id?: string;
+  /** Mensagem do assistente que pediu ferramentas (precisa voltar no histórico). */
+  tool_calls?: ToolCall[];
 };
 
 export type Tool = {
@@ -146,6 +148,13 @@ const normalizeMessage = (message: Message) => {
     };
   }
 
+  if (role === "assistant" && message.tool_calls && message.tool_calls.length > 0) {
+    const text = ensureArray(message.content)
+      .map((part) => (typeof part === "string" ? part : part.type === "text" ? part.text : ""))
+      .join("");
+    return { role, name, content: text || null, tool_calls: message.tool_calls };
+  }
+
   const contentParts = ensureArray(message.content).map(normalizeContentPart);
 
   // If there's only text content, collapse to a single string for compatibility
@@ -201,14 +210,34 @@ const normalizeToolChoice = (
   return toolChoice;
 };
 
-const resolveApiUrl = () =>
-  ENV.forgeApiUrl && ENV.forgeApiUrl.trim().length > 0
-    ? `${ENV.forgeApiUrl.replace(/\/$/, "")}/v1/chat/completions`
-    : "https://forge.manus.im/v1/chat/completions";
+/**
+ * Endpoint de chat/completions a partir da base configurada: aceita a base
+ * ("https://api.openai.com"), a base com /v1 ou o endpoint completo.
+ */
+export function chatCompletionsUrl(base: string): string {
+  const url = base.trim().replace(/\/+$/, "");
+  if (url.endsWith("/chat/completions")) return url;
+  if (/\/v\d+[a-z]*$/.test(url) || url.endsWith("/openai")) return `${url}/chat/completions`;
+  return `${url}/v1/chat/completions`;
+}
 
-const assertApiKey = () => {
-  if (!ENV.forgeApiKey) {
-    throw new Error("OPENAI_API_KEY is not configured");
+const resolveApiUrl = (apiUrl?: string) =>
+  chatCompletionsUrl(apiUrl || ENV.forgeApiUrl || "https://forge.manus.im");
+
+/** Provedor por chamada (o assistente usa as variáveis ASSISTANT_*); sem opção, BUILT_IN_FORGE_*. */
+export type LLMOptions = {
+  apiUrl?: string;
+  apiKey?: string;
+  model?: string;
+  maxTokens?: number;
+  /** Envia o campo não padrão `thinking` (só provedores que o aceitam). */
+  sendThinking?: boolean;
+  timeoutMs?: number;
+};
+
+const assertApiKey = (apiKey: string) => {
+  if (!apiKey) {
+    throw new Error("Chave do LLM não configurada (ASSISTANT_API_KEY ou BUILT_IN_FORGE_API_KEY)");
   }
 };
 
@@ -252,14 +281,17 @@ const normalizeResponseFormat = ({
   };
 };
 
-export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
-  assertApiKey();
+export async function invokeLLM(params: InvokeParams, opts: LLMOptions = {}): Promise<InvokeResult> {
+  const apiKey = opts.apiKey ?? ENV.forgeApiKey;
+  assertApiKey(apiKey);
 
   const {
     messages,
     tools,
     toolChoice,
     tool_choice,
+    maxTokens,
+    max_tokens,
     outputSchema,
     output_schema,
     responseFormat,
@@ -267,7 +299,7 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
   } = params;
 
   const payload: Record<string, unknown> = {
-    model: ENV.forgeModel,
+    model: opts.model || ENV.forgeModel,
     messages: messages.map(normalizeMessage),
   };
 
@@ -280,10 +312,12 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     payload.tool_choice = normalizedToolChoice;
   }
 
-  payload.max_tokens = 32768;
-  payload.thinking = {
-    budget_tokens: 128,
-  };
+  payload.max_tokens = maxTokens ?? max_tokens ?? opts.maxTokens ?? 32768;
+  if (opts.sendThinking) {
+    payload.thinking = {
+      budget_tokens: 128,
+    };
+  }
 
   const normalizedResponseFormat = normalizeResponseFormat({
     responseFormat,
@@ -296,13 +330,14 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     payload.response_format = normalizedResponseFormat;
   }
 
-  const response = await fetch(resolveApiUrl(), {
+  const response = await fetch(resolveApiUrl(opts.apiUrl), {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      authorization: `Bearer ${ENV.forgeApiKey}`,
+      authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(payload),
+    ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
   });
 
   if (!response.ok) {
