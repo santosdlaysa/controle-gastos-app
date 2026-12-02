@@ -43,6 +43,8 @@
     "expo-audio": "~56.0.11",
     "expo-build-properties": "^56.0.16",
     "expo-constants": "~56.0.16",
+    "expo-document-picker": "~56.0.4",
+    "expo-file-system": "56.0.7",
     "expo-font": "~56.0.5",
     "expo-haptics": "~56.0.3",
     "expo-image": "~56.0.9",
@@ -82,6 +84,7 @@
     "resend": "^6.9.3",
     "superjson": "^1.13.3",
     "tailwind-merge": "^2.6.0",
+    "unpdf": "2.2.3",
     "yaml": "2.8.2",
     "zod": "^4.2.1"
   },

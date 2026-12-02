@@ -48,11 +48,13 @@ export const expenseRouter = router({
 
   getByBank: protectedProcedure
     .input(z.object({
-      bankName: z.string().min(1),
+      /** Apps antigos: pelo nome. App novo: bankId (inclui as antigas sem id, pelo nome da conta). */
+      bankName: z.string().min(1).optional(),
+      bankId: z.number().int().positive().optional(),
       paymentType: paymentTypeEnum.optional(),
-    }))
+    }).refine((v) => v.bankName != null || v.bankId != null, { message: "Informe a conta" }))
     .query(async ({ ctx, input }) => {
-      return getExpensesByBank(ctx.user.id, input.bankName, input.paymentType);
+      return getExpensesByBank(ctx.user.id, input.bankName, input.paymentType, input.bankId);
     }),
 
   create: protectedProcedure

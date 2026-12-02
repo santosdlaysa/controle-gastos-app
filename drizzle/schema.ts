@@ -14,6 +14,11 @@ export const banks = pgTable(
     debitBalance: numeric("debitBalance", { precision: 10, scale: 2 }),
     position: integer("position").default(0).notNull(),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
+    /** Cartão: dia de fechamento e de vencimento da fatura (1..31, limitado ao fim do mês). */
+    closingDay: smallint("closingDay"),
+    dueDay: smallint("dueDay"),
+    /** Última alteração de debitBalance feita pelo servidor (server/bank-balance.ts). */
+    balanceUpdatedAt: timestamp("balanceUpdatedAt"),
   },
   (t) => [uniqueIndex("banks_user_name_idx").on(t.userId, t.name)],
 );
@@ -68,7 +73,7 @@ export const EXPENSE_CATEGORIES = [
 export type ExpenseCategory = string;
 
 export const expenseCategoryEnum = pgEnum("expense_category", EXPENSE_CATEGORIES);
-export const expenseSourceEnum = pgEnum("expense_source", ["manual", "pluggy", "nubank"]);
+export const expenseSourceEnum = pgEnum("expense_source", ["manual", "pluggy", "nubank", "import"]);
 export const expensePaymentTypeEnum = pgEnum("expense_payment_type", ["debit", "credit"]);
 export const expenseTypeEnum = pgEnum("expense_type", ["fixed", "variable"]);
 
@@ -185,6 +190,86 @@ export const expenseRecurrenceSkips = pgTable(
   },
   (t) => [primaryKey({ columns: [t.recurrenceId, t.month] })],
 );
+
+// ─── Cartões: faturas, pagamentos e créditos ─────────────────────────────────
+
+export const INVOICE_STATUSES = ["open", "closed", "paid", "partial"] as const;
+export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
+export const CARD_CREDIT_KINDS = ["refund", "credit", "adjustment"] as const;
+export type CardCreditKind = (typeof CARD_CREDIT_KINDS)[number];
+
+/**
+ * Fatura de um cartão numa competência (mês do vencimento). O total é sempre
+ * calculado (despesas de crédito + card_credits); a linha guarda pagamentos,
+ * status e o snapshot do total quando a fatura fica paga. Criada sob demanda.
+ */
+export const creditCardInvoices = pgTable(
+  "credit_card_invoices",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    bankId: integer("bankId").notNull(),
+    competence: varchar("competence", { length: 7 }).notNull(),
+    status: varchar("status", { length: 8 }).default("open").notNull(),
+    totalAmount: numeric("totalAmount", { precision: 12, scale: 2 }),
+    paidAmount: numeric("paidAmount", { precision: 12, scale: 2 }).default("0").notNull(),
+    paymentBankId: integer("paymentBankId"),
+    closingDate: date("closingDate", { mode: "string" }),
+    dueDate: date("dueDate", { mode: "string" }),
+    paidAt: timestamp("paidAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("cc_invoices_user_bank_comp_idx").on(t.userId, t.bankId, t.competence)],
+);
+
+export type DbCreditCardInvoice = typeof creditCardInvoices.$inferSelect;
+
+/** Pagamento (total ou parcial) de uma fatura. Nunca cria linha em expenses. */
+export const creditCardPayments = pgTable(
+  "credit_card_payments",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    invoiceId: integer("invoiceId").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    /** NULL = pago por fora (não mexe em saldo). */
+    paymentBankId: integer("paymentBankId"),
+    /** true quando o valor foi descontado do saldo de paymentBankId (estorno exato). */
+    balanceApplied: boolean("balanceApplied").default(false).notNull(),
+    paidAt: date("paidAt", { mode: "string" }).notNull(),
+    clientRequestId: varchar("clientRequestId", { length: 64 }).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("cc_payments_user_req_idx").on(t.userId, t.clientRequestId),
+    index("cc_payments_invoice_idx").on(t.invoiceId),
+  ],
+);
+
+/** Estornos, créditos e ajustes de fatura. amount COM SINAL (refund/credit < 0). */
+export const cardCredits = pgTable(
+  "card_credits",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    bankId: integer("bankId").notNull(),
+    competence: varchar("competence", { length: 7 }).notNull(),
+    kind: varchar("kind", { length: 10 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    description: varchar("description", { length: 255 }).notNull(),
+    relatedExpenseId: integer("relatedExpenseId"),
+    /** Importação de PDF: chave de deduplicação (mesma regra de expenses.clientId). */
+    clientId: varchar("clientId", { length: 128 }),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  (t) => [
+    index("card_credits_user_bank_comp_idx").on(t.userId, t.bankId, t.competence),
+    uniqueIndex("card_credits_user_client_idx").on(t.userId, t.clientId).where(sql`"clientId" IS NOT NULL`),
+  ],
+);
+
+export type DbCardCredit = typeof cardCredits.$inferSelect;
 
 // ─── incomes ──────────────────────────────────────────────────────────────────
 

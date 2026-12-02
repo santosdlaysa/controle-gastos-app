@@ -1,8 +1,10 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
-import { banks, expenses, type DbExpense, type InsertExpense } from "../drizzle/schema";
+import { and, asc, eq, inArray, isNotNull, notInArray, sql, type SQL } from "drizzle-orm";
+import { banks, debtors, expenses, type DbExpense, type InsertExpense } from "../drizzle/schema";
 import { toCents } from "../shared/money";
 import { adjustDebitBalance, isDebitWithBank } from "./bank-balance";
-import type { DbTx } from "./db";
+import type { Competence } from "../shared/competence";
+import type { Db, DbTx } from "./db";
+import { computeInvoiceMonths, type InvoiceAnchor } from "./finance/card";
 
 /**
  * Operações de linha de despesa usadas dentro de transações (expense-db.ts e
@@ -29,6 +31,40 @@ export type ExpenseRowPatch = ExpenseUpdate &
       | "paidWithBenefit"
     >
   >;
+
+/**
+ * Colunas devolvidas nas listas de despesas (expense.getByMonth e itens da
+ * fatura em card.getInvoice). debtorName exige
+ * leftJoin(debtors, and(eq(expenses.debtorId, debtors.id), eq(debtors.userId, expenses.userId))).
+ */
+export const expenseListColumns = {
+  id: expenses.id,
+  userId: expenses.userId,
+  clientId: expenses.clientId,
+  name: expenses.name,
+  category: expenses.category,
+  value: expenses.value,
+  date: expenses.date,
+  month: expenses.month,
+  quantity: expenses.quantity,
+  paid: expenses.paid,
+  source: expenses.source,
+  bank: expenses.bank,
+  paymentType: expenses.paymentType,
+  expenseType: expenses.expenseType,
+  debtorId: expenses.debtorId,
+  debtorName: debtors.name,
+  bankId: expenses.bankId,
+  installmentGroupId: expenses.installmentGroupId,
+  installmentNumber: expenses.installmentNumber,
+  installmentTotal: expenses.installmentTotal,
+  installmentEndMonth: expenses.installmentEndMonth,
+  recurrenceId: expenses.recurrenceId,
+  paidWithBenefit: expenses.paidWithBenefit,
+  invoiceMonth: expenses.invoiceMonth,
+  createdAt: expenses.createdAt,
+  updatedAt: expenses.updatedAt,
+};
 
 /**
  * Cadastra a conta (por nome) se ainda não existir e devolve o id.
@@ -81,6 +117,13 @@ export async function updateRowInTx(
     .update(expenses)
     .set({ ...data, ...(bankId !== undefined && { bankId }), balanceApplied, updatedAt: new Date() })
     .where(and(eq(expenses.id, old.id), eq(expenses.userId, userId)));
+
+  // Fatura do cartão: muda com a data, a conta ou o tipo de pagamento. Data
+  // alterada nesta linha vale por si; senão a parcela segue o grupo.
+  const dateChanged = data.date !== undefined && data.date !== old.date;
+  if (dateChanged || paymentOrBankChanged) {
+    await refreshInvoiceMonths(tx, userId, [old.id], { useAnchors: !dateChanged });
+  }
 }
 
 /** Exclui as despesas do usuário que satisfazem `where`, devolvendo ao saldo o que foi descontado. */
@@ -106,3 +149,109 @@ export async function lockRows(tx: DbTx, userId: number, where: SQL | undefined)
     .orderBy(expenses.id)
     .for("update");
 }
+
+// ─── Fatura do cartão (expenses.invoiceMonth) ─────────────────────────────────
+
+async function setInvoiceMonths(db: Db | DbTx, userId: number, changes: [number, Competence | null][]): Promise<void> {
+  for (let i = 0; i < changes.length; i += 500) {
+    const chunk = changes.slice(i, i + 500);
+    const values = sql.join(
+      chunk.map(([id, m]) => sql`(${id}::int, ${m}::varchar)`),
+      sql`, `,
+    );
+    await db.execute(sql`
+      UPDATE expenses AS e SET "invoiceMonth" = v.m
+      FROM (VALUES ${values}) AS v(id, m)
+      WHERE e.id = v.id AND e."userId" = ${userId}
+    `);
+  }
+}
+
+/**
+ * Recalcula expenses.invoiceMonth das linhas `ids` do usuário (criação, edição
+ * de data/conta/pagamento, parcelas geradas, ocorrências materializadas).
+ * Parcelas seguem a fatura de outra parcela do mesmo grupo e cartão que já
+ * tenha invoiceMonth (âncora), para que a parcela k caia na fatura da 1ª + k − 1.
+ */
+export async function refreshInvoiceMonths(
+  db: Db | DbTx,
+  userId: number,
+  ids: number[],
+  { useAnchors = true }: { useAnchors?: boolean } = {},
+): Promise<void> {
+  if (ids.length === 0) return;
+  const rows = await db
+    .select({
+      id: expenses.id,
+      date: expenses.date,
+      paymentType: expenses.paymentType,
+      installmentGroupId: expenses.installmentGroupId,
+      installmentNumber: expenses.installmentNumber,
+      bankId: expenses.bankId,
+      invoiceMonth: expenses.invoiceMonth,
+    })
+    .from(expenses)
+    .where(and(eq(expenses.userId, userId), inArray(expenses.id, ids)));
+  if (rows.length === 0) return;
+
+  const bankIds = [...new Set(rows.filter((r) => r.paymentType === "credit" && r.bankId != null).map((r) => r.bankId!))];
+  const cards = bankIds.length
+    ? await db
+        .select({ id: banks.id, closingDay: banks.closingDay, dueDay: banks.dueDay })
+        .from(banks)
+        .where(and(eq(banks.userId, userId), inArray(banks.id, bankIds)))
+    : [];
+  const cardById = new Map(cards.map((c) => [c.id, c]));
+
+  // Âncoras: outra parcela do grupo, no mesmo cartão, com fatura definida
+  const anchors = new Map<string, InvoiceAnchor>();
+  const groupIds = [...new Set(rows.map((r) => r.installmentGroupId).filter((g): g is string => !!g))];
+  if (useAnchors && groupIds.length > 0) {
+    const siblings = await db
+      .select({
+        groupId: expenses.installmentGroupId,
+        number: expenses.installmentNumber,
+        invoiceMonth: expenses.invoiceMonth,
+        bankId: expenses.bankId,
+      })
+      .from(expenses)
+      .where(
+        and(
+          eq(expenses.userId, userId),
+          inArray(expenses.installmentGroupId, groupIds),
+          notInArray(expenses.id, ids),
+          isNotNull(expenses.invoiceMonth),
+          isNotNull(expenses.installmentNumber),
+          eq(expenses.paymentType, "credit"),
+        ),
+      )
+      .orderBy(asc(expenses.installmentNumber));
+    for (const s of siblings) {
+      const key = `${s.bankId}|${s.groupId}`;
+      if (!anchors.has(key)) anchors.set(key, { installmentNumber: s.number!, invoiceMonth: s.invoiceMonth! });
+    }
+  }
+
+  const byBank = new Map<number | null, typeof rows>();
+  for (const r of rows) {
+    const key = r.paymentType === "credit" ? r.bankId : null;
+    byBank.set(key, [...(byBank.get(key) ?? []), r]);
+  }
+
+  const changes: [number, Competence | null][] = [];
+  for (const [bankId, list] of byBank) {
+    const card = bankId != null ? (cardById.get(bankId) ?? null) : null;
+    const bankAnchors = new Map<string, InvoiceAnchor>();
+    for (const [key, a] of anchors) {
+      const [b, g] = [key.slice(0, key.indexOf("|")), key.slice(key.indexOf("|") + 1)];
+      if (b === String(bankId)) bankAnchors.set(g, a);
+    }
+    const computed = computeInvoiceMonths(list, card, bankAnchors);
+    for (const r of list) {
+      const next = computed.get(r.id) ?? null;
+      if (next !== r.invoiceMonth) changes.push([r.id, next]);
+    }
+  }
+  await setInvoiceMonths(db, userId, changes);
+}
+

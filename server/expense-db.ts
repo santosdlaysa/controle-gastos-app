@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
-import { and, count, eq, gte, inArray, isNotNull, like, ne, sql } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
 import {
+  banks,
   expenses,
   debtors,
   incomes,
@@ -16,7 +17,9 @@ import { adjustDebitBalance, isDebitWithBank } from "./bank-balance";
 import { getDb, type Db, type DbTx } from "./db";
 import {
   deleteRowsInTx,
+  expenseListColumns,
   lockRows,
+  refreshInvoiceMonths,
   updateRowInTx,
   upsertBank,
   type ExpenseRowPatch,
@@ -57,33 +60,7 @@ export async function getExpensesByMonth(userId: number, month: string, today: s
   try {
     await ensureMonthMaterialized(db, userId, month, today);
     const rows = await db
-      .select({
-        id: expenses.id,
-        userId: expenses.userId,
-        clientId: expenses.clientId,
-        name: expenses.name,
-        category: expenses.category,
-        value: expenses.value,
-        date: expenses.date,
-        month: expenses.month,
-        quantity: expenses.quantity,
-        paid: expenses.paid,
-        source: expenses.source,
-        bank: expenses.bank,
-        paymentType: expenses.paymentType,
-        expenseType: expenses.expenseType,
-        debtorId: expenses.debtorId,
-        debtorName: debtors.name,
-        bankId: expenses.bankId,
-        installmentGroupId: expenses.installmentGroupId,
-        installmentNumber: expenses.installmentNumber,
-        installmentTotal: expenses.installmentTotal,
-        installmentEndMonth: expenses.installmentEndMonth,
-        recurrenceId: expenses.recurrenceId,
-        paidWithBenefit: expenses.paidWithBenefit,
-        createdAt: expenses.createdAt,
-        updatedAt: expenses.updatedAt,
-      })
+      .select(expenseListColumns)
       .from(expenses)
       .leftJoin(debtors, and(eq(expenses.debtorId, debtors.id), eq(debtors.userId, expenses.userId)))
       .where(and(eq(expenses.userId, userId), eq(expenses.month, month)));
@@ -106,23 +83,43 @@ export async function getExpensesByMonth(userId: number, month: string, today: s
       installmentEndMonth: null,
       recurrenceId: null,
       paidWithBenefit: false,
+      invoiceMonth: null,
     }));
   }
 }
 
+/**
+ * Despesas de uma conta. Com `bankId` (app novo): pelo id, e as antigas sem
+ * id pelo nome da conta; `bankName` sozinho mantém o comportamento de apps antigos.
+ */
 export async function getExpensesByBank(
   userId: number,
-  bankName: string,
+  bankName: string | undefined,
   paymentType?: PaymentType,
+  bankId?: number,
 ) {
   const db = await getDb();
   if (!db) return [];
+  let byBank;
+  if (bankId != null) {
+    const [bank] = await db
+      .select({ name: banks.name })
+      .from(banks)
+      .where(and(eq(banks.id, bankId), eq(banks.userId, userId)))
+      .limit(1);
+    if (!bank) return [];
+    byBank = or(eq(expenses.bankId, bankId), and(isNull(expenses.bankId), eq(expenses.bank, bank.name)));
+  } else if (bankName) {
+    byBank = eq(expenses.bank, bankName);
+  } else {
+    return [];
+  }
   // Recorrências do mês atual e do seguinte aparecem também na tela do banco
   const today = todayISO();
   for (const month of [today.slice(0, 7), addMonths(today.slice(0, 7), 1)]) {
     await ensureMonthMaterialized(db, userId, month, today);
   }
-  const conditions = [eq(expenses.userId, userId), eq(expenses.bank, bankName)];
+  const conditions = [eq(expenses.userId, userId), byBank];
   if (paymentType) conditions.push(eq(expenses.paymentType, paymentType));
   return db.select().from(expenses).where(and(...conditions)).orderBy(expenses.date);
 }
@@ -183,7 +180,7 @@ export async function debtorBelongsToUser(userId: number, debtorId: number): Pro
  *    md5(userId|nome|total|1º mês|banco) formatado como uuid. Determinístico
  *    para que requisições concorrentes da mesma compra caiam no mesmo grupo.
  */
-async function resolveInstallmentGroup(
+export async function resolveInstallmentGroup(
   tx: Db | DbTx,
   userId: number,
   name: string,
@@ -214,7 +211,7 @@ async function resolveInstallmentGroup(
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
-function installmentColumns(groupId: string, plan: InstallmentPlan, n: number) {
+export function installmentColumns(groupId: string, plan: InstallmentPlan, n: number) {
   return {
     installmentGroupId: groupId,
     installmentNumber: n,
@@ -314,6 +311,7 @@ export async function createExpense(
     }
 
     let installmentsCreated = 0;
+    const createdIds: number[] = [];
     if (installments && plan && groupId && amounts) {
       const future = [];
       for (let n = plan.current + 1; n <= plan.total; n++) {
@@ -338,8 +336,11 @@ export async function createExpense(
       if (future.length > 0) {
         const inserted = await tx.insert(expenses).values(future).onConflictDoNothing().returning({ id: expenses.id });
         installmentsCreated = inserted.length;
+        createdIds.push(...inserted.map((r) => r.id));
       }
     }
+    createdIds.unshift(id);
+    await refreshInvoiceMonths(tx, userId, createdIds);
     return { id, installmentsCreated };
   });
 }
@@ -571,6 +572,7 @@ export async function generateRemainingInstallments(
     const toInsert = await withoutLegacyDuplicates(tx, userId, items);
     if (toInsert.length === 0) return { found: true, created: 0 };
     const inserted = await tx.insert(expenses).values(toInsert).onConflictDoNothing().returning({ id: expenses.id });
+    await refreshInvoiceMonths(tx, userId, [source.id, ...inserted.map((r) => r.id)]);
     return { found: true, created: inserted.length };
   });
 }
@@ -614,6 +616,7 @@ export async function copyExpenseToNextMonth(
     const [fresh] = await withoutLegacyDuplicates(tx, userId, [item]);
     if (!fresh) return { found: true, created: false };
     const inserted = await tx.insert(expenses).values(fresh).onConflictDoNothing().returning({ id: expenses.id });
+    await refreshInvoiceMonths(tx, userId, inserted.map((r) => r.id));
     return { found: true, created: inserted.length > 0 };
   });
 }
@@ -649,7 +652,8 @@ export async function bulkCreateExpenses(userId: number, items: ExpenseInput[]):
     const filtered = rows.filter((r) => !r.quantity || fresh.has(r));
     if (filtered.length === 0) return;
     // ON CONFLICT DO NOTHING: índices (userId, clientId) e (grupo, nº da parcela)
-    await tx.insert(expenses).values(filtered).onConflictDoNothing();
+    const inserted = await tx.insert(expenses).values(filtered).onConflictDoNothing().returning({ id: expenses.id });
+    await refreshInvoiceMonths(tx, userId, inserted.map((r) => r.id));
   });
 }
 

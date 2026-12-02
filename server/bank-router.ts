@@ -1,18 +1,45 @@
 import { TRPCError } from "@trpc/server";
-import { eq, and, asc, inArray, sql } from "drizzle-orm";
+import { eq, and, asc, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
 import { banks, expenseRecurrences, expenses, incomes, revenues } from "../drizzle/schema";
 import { centsToDecimal, toCents, toDecimal } from "../shared/money";
+import { todayISO } from "../shared/competence";
+import { deleteCardData, refreshCardInvoiceMonths } from "./card-db";
 import { getDb } from "./db";
+import { refreshInvoiceMonths } from "./expense-rows";
 
+
+const bankColumns = {
+  id: banks.id,
+  name: banks.name,
+  isCredit: banks.isCredit,
+  creditLimit: banks.creditLimit,
+  debitBalance: banks.debitBalance,
+  closingDay: banks.closingDay,
+  dueDay: banks.dueDay,
+  balanceUpdatedAt: banks.balanceUpdatedAt,
+};
+
+/** Dia de fechamento/vencimento do cartão: 1..31 (limitado ao fim de cada mês). */
+const cardDay = z.number().int().min(1).max(31).nullable().optional();
+
+/** Fechamento e vencimento são informados juntos (ou ambos removidos). */
+function assertCycle(closingDay: number | null | undefined, dueDay: number | null | undefined) {
+  if ((closingDay == null) !== (dueDay == null)) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Informe o dia de fechamento e o de vencimento" });
+  }
+  if (closingDay != null && closingDay === dueDay) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "O vencimento deve ser em dia diferente do fechamento" });
+  }
+}
 
 export const bankRouter = router({
   getAll: protectedProcedure.query(async ({ ctx }) => {
     const db = await getDb();
     if (!db) return [];
     return db
-      .select({ id: banks.id, name: banks.name, isCredit: banks.isCredit, creditLimit: banks.creditLimit, debitBalance: banks.debitBalance, position: banks.position })
+      .select({ ...bankColumns, position: banks.position })
       .from(banks)
       .where(eq(banks.userId, ctx.user.id))
       .orderBy(asc(banks.position), asc(banks.name));
@@ -37,27 +64,43 @@ export const bankRouter = router({
       isCredit: z.boolean().optional(),
       creditLimit: z.number().min(0).nullable().optional(),
       debitBalance: z.number().nullable().optional(),
+      closingDay: cardDay,
+      dueDay: cardDay,
     }))
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db) throw new Error("DB unavailable");
+      assertCycle(input.closingDay, input.dueDay);
       const existing = await db
         .select({ id: banks.id })
         .from(banks)
         .where(and(eq(banks.userId, ctx.user.id), eq(banks.name, input.name)))
         .limit(1);
       if (existing.length > 0) throw new Error("Banco já cadastrado");
-      const rows = await db
-        .insert(banks)
-        .values({
-          userId: ctx.user.id,
-          name: input.name,
-          isCredit: input.isCredit ?? false,
-          creditLimit: input.creditLimit != null ? toDecimal(input.creditLimit) : null,
-          debitBalance: input.debitBalance != null ? toDecimal(input.debitBalance) : null,
-        })
-        .returning({ id: banks.id, name: banks.name, isCredit: banks.isCredit, creditLimit: banks.creditLimit, debitBalance: banks.debitBalance });
-      return rows[0];
+      const userId = ctx.user.id;
+      return db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(banks)
+          .values({
+            userId,
+            name: input.name,
+            isCredit: input.isCredit ?? false,
+            creditLimit: input.creditLimit != null ? toDecimal(input.creditLimit) : null,
+            debitBalance: input.debitBalance != null ? toDecimal(input.debitBalance) : null,
+            closingDay: input.closingDay ?? null,
+            dueDay: input.dueDay ?? null,
+          })
+          .returning(bankColumns);
+        // Conta recriada com o nome de uma excluída: as despesas antigas (só
+        // com o texto) voltam a apontar para ela pelo id
+        const relinked = await tx
+          .update(expenses)
+          .set({ bankId: row.id })
+          .where(and(eq(expenses.userId, userId), isNull(expenses.bankId), eq(expenses.bank, row.name)))
+          .returning({ id: expenses.id });
+        await refreshInvoiceMonths(tx, userId, relinked.map((r) => r.id));
+        return row;
+      });
     }),
 
   delete: protectedProcedure
@@ -90,6 +133,7 @@ export const bankRouter = router({
           .update(expenseRecurrences)
           .set({ bankId: null })
           .where(and(eq(expenseRecurrences.userId, userId), eq(expenseRecurrences.bankId, input.id)));
+        await deleteCardData(tx, userId, input.id);
       });
       return { ok: true };
     }),
@@ -100,15 +144,38 @@ export const bankRouter = router({
       isCredit: z.boolean().optional(),
       creditLimit: z.number().min(0).nullable().optional(),
       debitBalance: z.number().nullable().optional(),
+      closingDay: cardDay,
+      dueDay: cardDay,
     }))
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db) throw new Error("DB unavailable");
-      const set: Record<string, any> = {};
+      const userId = ctx.user.id;
+      const cycleChanged = input.closingDay !== undefined || input.dueDay !== undefined;
+      if (cycleChanged) assertCycle(input.closingDay, input.dueDay);
+      const set: Partial<typeof banks.$inferInsert> = {};
       if (input.isCredit !== undefined) set.isCredit = input.isCredit;
       if (input.creditLimit !== undefined) set.creditLimit = input.creditLimit != null ? toDecimal(input.creditLimit) : null;
-      if (input.debitBalance !== undefined) set.debitBalance = input.debitBalance != null ? toDecimal(input.debitBalance) : null;
-      await db.update(banks).set(set).where(and(eq(banks.id, input.id), eq(banks.userId, ctx.user.id)));
+      if (input.debitBalance !== undefined) {
+        set.debitBalance = input.debitBalance != null ? toDecimal(input.debitBalance) : null;
+        set.balanceUpdatedAt = new Date();
+      }
+      if (cycleChanged) {
+        set.closingDay = input.closingDay ?? null;
+        set.dueDay = input.dueDay ?? null;
+      }
+      if (Object.keys(set).length === 0) return { ok: true };
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(banks)
+          .set(set)
+          .where(and(eq(banks.id, input.id), eq(banks.userId, userId)))
+          .returning({ id: banks.id });
+        // Novo ciclo: compras não pagas do mês atual em diante mudam de fatura
+        if (updated.length > 0 && cycleChanged) {
+          await refreshCardInvoiceMonths(tx, userId, input.id, todayISO().slice(0, 7));
+        }
+      });
       return { ok: true };
     }),
 
@@ -143,10 +210,10 @@ export const bankRouter = router({
         }
         const amount = centsToDecimal(amountCents);
         await tx.update(banks)
-          .set({ debitBalance: sql`COALESCE(${banks.debitBalance}, 0) - ${amount}::numeric` })
+          .set({ debitBalance: sql`COALESCE(${banks.debitBalance}, 0) - ${amount}::numeric`, balanceUpdatedAt: new Date() })
           .where(and(eq(banks.id, input.fromId), eq(banks.userId, ctx.user.id)));
         await tx.update(banks)
-          .set({ debitBalance: sql`COALESCE(${banks.debitBalance}, 0) + ${amount}::numeric` })
+          .set({ debitBalance: sql`COALESCE(${banks.debitBalance}, 0) + ${amount}::numeric`, balanceUpdatedAt: new Date() })
           .where(and(eq(banks.id, input.toId), eq(banks.userId, ctx.user.id)));
       });
       return { ok: true };
@@ -158,7 +225,7 @@ export const bankRouter = router({
       const db = await getDb();
       if (!db) return null;
       const rows = await db
-        .select({ id: banks.id, name: banks.name, isCredit: banks.isCredit, creditLimit: banks.creditLimit, debitBalance: banks.debitBalance })
+        .select(bankColumns)
         .from(banks)
         .where(and(eq(banks.id, input.id), eq(banks.userId, ctx.user.id)))
         .limit(1);

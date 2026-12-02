@@ -37,7 +37,7 @@ export async function adjustDebitBalance(
 ): Promise<boolean> {
   const rows = await tx
     .update(banks)
-    .set({ debitBalance: sql`${banks.debitBalance} + ${centsToDecimal(deltaCents)}::numeric` })
+    .set({ debitBalance: sql`${banks.debitBalance} + ${centsToDecimal(deltaCents)}::numeric`, balanceUpdatedAt: new Date() })
     .where(and(eq(banks.userId, userId), eq(banks.name, bankName), isNotNull(banks.debitBalance)))
     .returning({ id: banks.id });
   return rows.length > 0;
@@ -45,7 +45,8 @@ export async function adjustDebitBalance(
 
 /**
  * Mesmo ajuste atômico de adjustDebitBalance, pela chave da conta. Usado
- * pelos recebimentos de receita (income.markReceived / unmarkReceived).
+ * pelos recebimentos de receita (income.markReceived / unmarkReceived) e
+ * pelos pagamentos de fatura (card.payInvoice / deletePayment).
  * Retorna true se a conta existe, é do usuário e tem saldo definido.
  */
 export async function adjustDebitBalanceById(
@@ -56,7 +57,7 @@ export async function adjustDebitBalanceById(
 ): Promise<boolean> {
   const rows = await tx
     .update(banks)
-    .set({ debitBalance: sql`${banks.debitBalance} + ${centsToDecimal(deltaCents)}::numeric` })
+    .set({ debitBalance: sql`${banks.debitBalance} + ${centsToDecimal(deltaCents)}::numeric`, balanceUpdatedAt: new Date() })
     .where(and(eq(banks.userId, userId), eq(banks.id, bankId), isNotNull(banks.debitBalance)))
     .returning({ id: banks.id });
   return rows.length > 0;

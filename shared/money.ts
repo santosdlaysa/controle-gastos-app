@@ -15,6 +15,12 @@
  * dígitos após um único ponto, ou vários pontos) é milhar; "1500.5" é decimal.
  */
 export function parseBRL(input: string | null | undefined): number | null {
+  const cents = parseBRLCents(input);
+  return cents == null ? null : fromCents(cents);
+}
+
+/** Mesmo que parseBRL, mas devolve centavos inteiros (exato, sem float). */
+export function parseBRLCents(input: string | null | undefined): number | null {
   if (input == null) return null;
   let s = String(input).trim().replace(/^R\$\s*/i, "").replace(/\s+/g, "");
   if (!s) return null;
@@ -68,7 +74,7 @@ export function parseBRL(input: string | null | undefined): number | null {
   const cents =
     parseInt(intPart || "0", 10) * 100 + parseInt((decPart + "00").slice(0, 2), 10);
   if (!Number.isSafeInteger(cents)) return null;
-  return fromCents(negative ? -cents : cents);
+  return negative ? -cents : cents;
 }
 
 function isValidThousands(s: string, sep: string): boolean {

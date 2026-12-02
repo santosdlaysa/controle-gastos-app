@@ -17,6 +17,7 @@ import { categoryRouter } from "./category-router";
 import { debtorRouter } from "./debtor-router";
 import { recurrenceRouter } from "./recurrence-router";
 import { planningRouter } from "./planning-router";
+import { cardRouter } from "./card-router";
 
 export const appRouter = router({
   system: systemRouter,
@@ -51,6 +52,7 @@ export const appRouter = router({
   debtor: debtorRouter,
   recurrence: recurrenceRouter,
   planning: planningRouter,
+  card: cardRouter,
 });
 
 export type AppRouter = typeof appRouter;

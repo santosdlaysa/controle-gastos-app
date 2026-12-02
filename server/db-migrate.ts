@@ -480,6 +480,87 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
         )
     `);
 
+    // ─── Fase 4: cartões e faturas ─────────────────────────────────────────
+    await sql`ALTER TABLE banks ADD COLUMN IF NOT EXISTS "closingDay" smallint`;
+    await sql`ALTER TABLE banks ADD COLUMN IF NOT EXISTS "dueDay" smallint`;
+    await sql`ALTER TABLE banks ADD COLUMN IF NOT EXISTS "balanceUpdatedAt" timestamp`;
+    // Fora de transação (autocommit): ADD VALUE não pode ser usado no mesmo bloco
+    await sql`ALTER TYPE expense_source ADD VALUE IF NOT EXISTS 'import'`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS credit_card_invoices (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        "bankId" integer NOT NULL,
+        competence varchar(7) NOT NULL,
+        status varchar(8) NOT NULL DEFAULT 'open',
+        "totalAmount" numeric(12,2),
+        "paidAmount" numeric(12,2) NOT NULL DEFAULT 0,
+        "paymentBankId" integer,
+        "closingDate" date,
+        "dueDate" date,
+        "paidAt" timestamp,
+        "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS cc_invoices_user_bank_comp_idx
+      ON credit_card_invoices ("userId", "bankId", competence)
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS credit_card_payments (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        "invoiceId" integer NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        "paymentBankId" integer,
+        "balanceApplied" boolean NOT NULL DEFAULT false,
+        "paidAt" date NOT NULL,
+        "clientRequestId" varchar(64) NOT NULL,
+        "createdAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`ALTER TABLE credit_card_payments ADD COLUMN IF NOT EXISTS "balanceApplied" boolean NOT NULL DEFAULT false`;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS cc_payments_user_req_idx
+      ON credit_card_payments ("userId", "clientRequestId")
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS cc_payments_invoice_idx ON credit_card_payments ("invoiceId")`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS card_credits (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        "bankId" integer NOT NULL,
+        competence varchar(7) NOT NULL,
+        kind varchar(10) NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        description varchar(255) NOT NULL,
+        "relatedExpenseId" integer,
+        "clientId" varchar(128),
+        "createdAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`ALTER TABLE card_credits ADD COLUMN IF NOT EXISTS "clientId" varchar(128)`;
+    await sql`
+      CREATE INDEX IF NOT EXISTS card_credits_user_bank_comp_idx
+      ON card_credits ("userId", "bankId", competence)
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS card_credits_user_client_idx
+      ON card_credits ("userId", "clientId") WHERE "clientId" IS NOT NULL
+    `;
+
+    // Religa pelo nome as despesas que ficaram sem bankId (conta excluída e
+    // recriada com o mesmo nome depois do backfill da Fase 3). Só preenche nulos.
+    await runOnce("2026-12-expenses-bankid-relink", (tx) => tx`
+      UPDATE expenses e SET "bankId" = b.id
+      FROM banks b
+      WHERE e."bankId" IS NULL AND e.bank IS NOT NULL AND b."userId" = e."userId" AND b.name = e.bank
+    `);
+
     console.log("[db-migrate] Schema OK");
   } catch (err) {
     console.error("[db-migrate] Falha ao aplicar schema:", err);
