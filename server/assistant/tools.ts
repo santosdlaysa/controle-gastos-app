@@ -65,6 +65,17 @@ export function amountToCents(v: string | number): Cents {
   return cents;
 }
 
+/**
+ * Juros ao mês em % vindos do modelo → pontos-base inteiros ("1,99" → 199),
+ * sem float. 0 (ou vazio) = sem juros; o teto fica com planPurchase.
+ */
+export function interestToBps(v: string | number | undefined): number {
+  if (v == null || (typeof v === "string" && v.trim() === "")) return 0;
+  const bps = typeof v === "number" ? (Number.isFinite(v) ? toCents(v) : null) : parseBRLCents(v.replace(/%\s*$/, ""));
+  if (bps == null || bps < 0) throw new ToolError('Juros inválidos: informe a taxa ao mês em %, por exemplo "1,99" (0 = sem juros)');
+  return bps;
+}
+
 // ─── Apresentação ────────────────────────────────────────────────────────────
 
 const brl = (cents: Cents) => formatBRL(fromCents(cents));
@@ -485,8 +496,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
       }
       const amountCents = amountToCents(a.amount);
       if (amountCents > MAX_EXPENSE_CENTS) throw new ToolError("Valor acima do máximo permitido");
-      // Juros em % com até 2 casas = pontos-base inteiros ("1,99" → 199), sem float
-      const interestBps = a.interestPercent == null ? 0 : amountToCents(a.interestPercent);
+      const interestBps = interestToBps(a.interestPercent);
       const [userBanks, cats] = await Promise.all([loadBanks(ctx), loadCategories(ctx)]);
       const bank = a.bankName ? findBank(userBanks, a.bankName) : null;
 

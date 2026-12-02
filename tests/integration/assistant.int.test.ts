@@ -172,6 +172,9 @@ describeDb("assistente financeiro (ferramentas e chat)", () => {
     const juros = await run(ctxA, "simulate_purchase", { amount: 1000, installments: 3, interestPercent: "1,99" });
     expect(juros.purchase.interestCents).toBeGreaterThan(0);
     expect(juros.purchase.bank).toBeNull();
+    // Modelos costumam mandar juros 0 explicitamente: é "sem juros", não erro
+    const semJuros = await run(ctxA, "simulate_purchase", { amount: 1000, installments: 3, interestPercent: 0 });
+    expect(semJuros.purchase).toMatchObject({ totalCents: 100_000, interestCents: 0 });
 
     const draft = await run(ctxA, "propose_expense", { name: "Padaria", amount: "12,50", category: "Alimentação", bankName: "Itaú" });
     expect(draft.saved).toBe(false);

@@ -919,9 +919,11 @@ Arquivos: `server/finance/scenario.ts` (puras: `planPurchase`, `priceInstallment
 `server/_core/env.ts` ganha (com fallback para as atuais):
 
 ```
-ASSISTANT_API_URL   -> fallback BUILT_IN_FORGE_API_URL (base OpenAI-compatível, ex.: https://api.openai.com)
+ASSISTANT_API_URL   -> padrão https://api.openai.com (base OpenAI-compatível); só vale com ASSISTANT_API_KEY
 ASSISTANT_API_KEY   -> fallback BUILT_IN_FORGE_API_KEY
-ASSISTANT_MODEL     -> fallback BUILT_IN_FORGE_MODEL ("gpt-4o-mini")
+ASSISTANT_MODEL     -> padrão "gpt-4o-mini" (sem ASSISTANT_API_KEY: BUILT_IN_FORGE_MODEL)
+# Chave e endereço vêm sempre do mesmo conjunto: sem ASSISTANT_API_KEY, usa
+# BUILT_IN_FORGE_API_KEY + BUILT_IN_FORGE_API_URL (padrão https://forge.manus.im).
 ASSISTANT_MAX_TOKENS (padrão 1024)
 ```
 
@@ -963,7 +965,7 @@ Arquivos: `server/assistant/tools.ts` (ferramentas, `runTool`, `present`, `TOOL_
 - **Sugestão de lançamento:** em vez do modelo escrever `suggestedAction` no texto, a ferramenta `propose_expense` (que não grava) valida e monta o rascunho (`ExpenseDraft`: nome, `valueCents`, categoria, data, competência, conta, tipo de pagamento, parcelas); o servidor devolve o último como `suggestedAction: { type: 'create_expense', draft }`. O app mostra o rascunho com "Lançar despesa", que chama `addExpense` de `use-expenses` (`expense.create`, a procedure normal), e "Descartar".
 - **Fluxo:** até 5 chamadas ao modelo por mensagem (`MAX_TOOL_ROUNDS`); se o modelo ainda pedir ferramentas na 5ª, a resposta é uma mensagem amigável. Até 8 ferramentas por rodada. Tempo máximo de 60 s por chamada ao provedor. `month` continua opcional (apps antigos mandam) e só entra no prompt como o mês que o usuário está vendo.
 - **Limites:** 20 mensagens por conversa (o app manda as últimas 20), 8 000 caracteres por mensagem, última mensagem do usuário; **6 por minuto e 30 por hora por usuário** (a tarefa pediu limite por minuto; o de hora do desenho foi mantido). Em memória, mesmo armazenamento do rate limit do login.
-- **Provedor:** `invokeLLM(params, opts)` recebe `apiUrl`, `apiKey`, `model`, `maxTokens`, `sendThinking`, `timeoutMs`; respeita `maxTokens` do pedido; monta o endpoint a partir da base (`chatCompletionsUrl`: base, base com `/v1`/`/v1beta/openai` ou endpoint completo). `ASSISTANT_API_URL` cai em `BUILT_IN_FORGE_API_URL` e, sem nenhuma, em `https://api.openai.com`. As variáveis são lidas a cada chamada (`assistantConfig()`). `assistant.status` devolve `{ available }`; sem chave, `assistant.chat` responde `PRECONDITION_FAILED` "Assistente indisponível no momento..." e a tela mostra o aviso. Falha do provedor vira "O assistente não respondeu agora..." e o log registra só o tipo do erro.
+- **Provedor:** `invokeLLM(params, opts)` recebe `apiUrl`, `apiKey`, `model`, `maxTokens`, `sendThinking`, `timeoutMs`; respeita `maxTokens` do pedido; monta o endpoint a partir da base (`chatCompletionsUrl`: base, base com `/v1`/`/v1beta/openai` ou endpoint completo). Chave e endereço vêm do mesmo conjunto (revisão: antes a `ASSISTANT_API_KEY` podia ir para `BUILT_IN_FORGE_API_URL`): com `ASSISTANT_API_KEY`, `ASSISTANT_API_URL` ou `https://api.openai.com`; sem ela, `BUILT_IN_FORGE_API_KEY` com `BUILT_IN_FORGE_API_URL` ou `https://forge.manus.im`. As variáveis são lidas a cada chamada (`assistantConfig()`). `assistant.status` devolve `{ available }`; sem chave, `assistant.chat` responde `PRECONDITION_FAILED` "Assistente indisponível no momento..." e a tela mostra o aviso. Falha do provedor vira "O assistente não respondeu agora..." e o log registra só o tipo do erro.
 - **UI:** cabeçalho no padrão anterior (roxo), sugestões rápidas, balões, indicador "Consultando seus dados...", erros na própria conversa, "Nova conversa", Enter envia na web (Shift+Enter quebra a linha), aviso de que as respostas são geradas por IA.
 - **Testes:** `tests/assistant/assistant.test.ts` (unitários, LLM mockado: argumentos, `present`, busca de conta, definições sem `userId`, erros sem tocar no banco, endpoint e variáveis do provedor, prompt, limite de 5 rodadas) e `tests/integration/assistant.int.test.ts` (valores de cada ferramenta contra o serviço, isolamento entre usuários com `userId` injetado, simulação e rascunho sem gravar nada, chat com tool calls, sugestão confirmada pela procedure normal, indisponível sem chave, rate limit por minuto, validação do histórico). `countAll` foi para `tests/helpers/test-db.ts`. O teste antigo do prompt com o orçamento (`assistant-budget.int.test.ts`) saiu: o orçamento resolvido agora é coberto por `get_budget_status`.
 

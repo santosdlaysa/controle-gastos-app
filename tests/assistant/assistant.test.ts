@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantConfig } from "../../server/_core/env";
 import { chatCompletionsUrl, type InvokeParams } from "../../server/_core/llm";
 import { MAX_TOOL_ROUNDS, runAssistantChat, systemPrompt } from "../../server/assistant/chat";
-import { amountToCents, findBank, present, runTool, TOOL_DEFINITIONS, ToolError, type ToolContext } from "../../server/assistant/tools";
+import { amountToCents, findBank, interestToBps, present, runTool, TOOL_DEFINITIONS, ToolError, type ToolContext } from "../../server/assistant/tools";
 
 // O provedor nunca é chamado de verdade
 const invoke = vi.hoisted(() => vi.fn());
@@ -32,6 +32,17 @@ describe("ferramentas do assistente: argumentos", () => {
     expect(amountToCents(1500.5)).toBe(150_050);
     expect(amountToCents(0.1 + 0.2)).toBe(30);
     for (const bad of ["abc", "0", "-10,00", "1,234", Number.NaN]) expect(() => amountToCents(bad)).toThrow(ToolError);
+  });
+
+  it("juros em % viram pontos-base sem float; 0 = sem juros (não é erro)", () => {
+    expect(interestToBps(undefined)).toBe(0);
+    expect(interestToBps(0)).toBe(0);
+    expect(interestToBps("0")).toBe(0);
+    expect(interestToBps("0,00")).toBe(0);
+    expect(interestToBps("1,99")).toBe(199);
+    expect(interestToBps("2,5%")).toBe(250);
+    expect(interestToBps(1.99)).toBe(199);
+    for (const bad of ["abc", "-1", -1, Number.NaN]) expect(() => interestToBps(bad)).toThrow(ToolError);
   });
 
   it("todo campo em centavos ganha o texto formatado ao lado", () => {
@@ -98,21 +109,33 @@ describe("provedor configurável", () => {
     expect(chatCompletionsUrl("http://localhost:11434/v1/chat/completions")).toBe("http://localhost:11434/v1/chat/completions");
   });
 
-  it("ASSISTANT_* com fallback para BUILT_IN_FORGE_*; sem chave fica indisponível", () => {
+  it("ASSISTANT_* ou BUILT_IN_FORGE_* como conjunto (chave e endereço do mesmo provedor); sem chave fica indisponível", () => {
     const keys = ["ASSISTANT_API_URL", "ASSISTANT_API_KEY", "ASSISTANT_MODEL", "ASSISTANT_MAX_TOKENS", "ASSISTANT_SEND_THINKING", "BUILT_IN_FORGE_API_URL", "BUILT_IN_FORGE_API_KEY", "BUILT_IN_FORGE_MODEL"];
     const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
     try {
       for (const k of keys) delete process.env[k];
-      expect(assistantConfig()).toMatchObject({ configured: false, apiUrl: "https://api.openai.com", model: "gpt-4o-mini", maxTokens: 1024, sendThinking: false });
+      expect(assistantConfig()).toMatchObject({ configured: false, model: "gpt-4o-mini", maxTokens: 1024, sendThinking: false });
 
       process.env.BUILT_IN_FORGE_API_KEY = "forge";
       process.env.BUILT_IN_FORGE_MODEL = "m-forge";
-      expect(assistantConfig()).toMatchObject({ configured: true, apiKey: "forge", model: "m-forge" });
+      expect(assistantConfig()).toMatchObject({ configured: true, apiKey: "forge", apiUrl: "https://forge.manus.im", model: "m-forge" });
+      process.env.BUILT_IN_FORGE_API_URL = "https://forge.example";
+      // ASSISTANT_API_URL sem ASSISTANT_API_KEY não leva a chave do Forge para outro host
+      process.env.ASSISTANT_API_URL = "https://outro.example";
+      expect(assistantConfig()).toMatchObject({ apiKey: "forge", apiUrl: "https://forge.example" });
 
+      // Chave própria: nunca vai para o endereço do Forge
+      delete process.env.ASSISTANT_API_URL;
       process.env.ASSISTANT_API_KEY = "own";
+      expect(assistantConfig()).toMatchObject({ apiKey: "own", apiUrl: "https://api.openai.com", model: "gpt-4o-mini" });
+      process.env.ASSISTANT_API_URL = "https://openrouter.ai/api/v1";
       process.env.ASSISTANT_MODEL = "m-own";
       process.env.ASSISTANT_MAX_TOKENS = "abc";
-      expect(assistantConfig()).toMatchObject({ apiKey: "own", model: "m-own", maxTokens: 1024 });
+      expect(assistantConfig()).toMatchObject({ apiKey: "own", apiUrl: "https://openrouter.ai/api/v1", model: "m-own", maxTokens: 1024 });
+
+      // Chave só com espaços conta como ausente
+      process.env.ASSISTANT_API_KEY = "   ";
+      expect(assistantConfig()).toMatchObject({ apiKey: "forge", apiUrl: "https://forge.example" });
     } finally {
       for (const k of keys) {
         if (saved[k] == null) delete process.env[k];

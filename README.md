@@ -323,8 +323,8 @@ Crie um arquivo `.env` na raiz do projeto com as seguintes variáveis:
 | `PLUGGY_CLIENT_ID` | Não | Client ID da conta Pluggy |
 | `PLUGGY_CLIENT_SECRET` | Não | Client Secret da conta Pluggy |
 | `ASSISTANT_API_KEY` | Não | Chave do provedor de IA do assistente. Sem ela (e sem `BUILT_IN_FORGE_API_KEY`), o assistente fica indisponível |
-| `ASSISTANT_API_URL` | Não | Base de uma API compatível com o chat/completions da OpenAI. Aceita a base (`https://api.openai.com`), a base com versão (`https://openrouter.ai/api/v1`) ou o endpoint completo. Padrão: `BUILT_IN_FORGE_API_URL` ou `https://api.openai.com` |
-| `ASSISTANT_MODEL` | Não | Modelo com suporte a function calling. Padrão: `BUILT_IN_FORGE_MODEL` ou `gpt-4o-mini` |
+| `ASSISTANT_API_URL` | Não | Base de uma API compatível com o chat/completions da OpenAI. Aceita a base (`https://api.openai.com`), a base com versão (`https://openrouter.ai/api/v1`) ou o endpoint completo. Padrão: `https://api.openai.com`. Só vale junto com `ASSISTANT_API_KEY`; sem ela, chave e endereço vêm de `BUILT_IN_FORGE_*` (a chave nunca vai para o host de outro provedor) |
+| `ASSISTANT_MODEL` | Não | Modelo com suporte a function calling. Padrão: `gpt-4o-mini` (sem `ASSISTANT_API_KEY`: `BUILT_IN_FORGE_MODEL`) |
 | `ASSISTANT_MAX_TOKENS` | Não | Máximo de tokens por resposta. Padrão: `1024` |
 | `ASSISTANT_SEND_THINKING` | Não | `true` envia o campo não padrão `thinking` (só para provedores que o aceitam). Padrão: desligado |
 
