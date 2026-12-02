@@ -116,6 +116,35 @@ describeDb("planejamento (router planning)", () => {
     expect(p.months.map((m) => m.debtRemainingCents)).toEqual([0, 0]);
   });
 
+  it("pagar a fatura não conta duas vezes: o saldo cai uma vez e a fatura sai da projeção", async () => {
+    const conta = await api.bank.create({ name: "Conta", debitBalance: 3000 });
+    const cartao = await api.bank.create({ name: "Cartão", isCredit: true, creditLimit: 2000 }); // sem ciclo: fatura = mês da compra
+    await api.expense.create({ name: "Tênis", category: "lazer", value: 400, date: `${NOW}-01T12:00:00.000Z`, month: NOW, bank: "Cartão", paymentType: "credit", expenseType: "fixed" });
+
+    const before = await api.planning.getProjection({ months: 2 });
+    expect(before.realBalanceCents).toBe(300_000);
+    expect(before.months[0].lines.filter((l) => l.source === "invoice").map((l) => l.amountCents)).toEqual([40_000]);
+    expect(before.months[0].closingCents).toBe(260_000);
+
+    const expensesBefore = await countRows("expenses");
+    await api.card.payInvoice({ bankId: cartao.id, competence: NOW, amountCents: 40_000, paymentBankId: conta.id, paidAt: TODAY, clientRequestId: "pagar-fatura-1" });
+    expect(await countRows("expenses")).toBe(expensesBefore); // pagamento não vira despesa
+
+    const after = await api.planning.getProjection({ months: 2 });
+    expect(after.realBalanceCents).toBe(260_000); // descontado uma vez, no pagamento
+    expect(after.months[0].lines.filter((l) => l.source === "invoice")).toEqual([]);
+    expect(after.months[0].lines.filter((l) => l.description === "Tênis")).toEqual([]);
+    // O fim do mês é o mesmo antes e depois de pagar: nada contado duas vezes
+    expect(after.months[0].closingCents).toBe(before.months[0].closingCents);
+    expect(after.months[1].closingCents).toBe(before.months[1].closingCents);
+
+    // Home: mesmo saldo, mesmo previsto e nenhuma fatura pendente
+    const home = await api.planning.getMonthSummary({ month: NOW });
+    expect(home.realBalanceCents).toBe(260_000);
+    expect(home.forecast?.closingCents).toBe(before.months[0].closingCents);
+    expect(home.upcomingInvoices.filter((i) => i.competence === NOW)).toEqual([]);
+  });
+
   it("usuário só vê os próprios dados", async () => {
     await api.bank.create({ name: "Conta", debitBalance: 5000 });
     await api.recurrence.create({ name: "Aluguel", category: "moradia", amountCents: 200_000, startMonth: NOW });
