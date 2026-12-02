@@ -702,6 +702,25 @@ export default function HomeScreen() {
                   ))}
                 </View>
 
+                {/* ── Posso comprar? (simulador) ── */}
+                <Pressable
+                  onPress={() => router.push('/simulator')}
+                  accessibilityRole="button"
+                  accessibilityHint="Simula uma compra antes de fazer"
+                  style={({ pressed }) => [{ opacity: pressed ? 0.85 : 1 }]}
+                >
+                  <View style={{ backgroundColor: colors.surface, borderRadius: 20, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 2 }}>
+                    <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: '#F9731615', alignItems: 'center', justifyContent: 'center' }}>
+                      <MaterialIcons name="shopping-bag" size={22} color="#F97316" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 15, fontWeight: '700', color: colors.foreground }}>Posso comprar?</Text>
+                      <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>Simule à vista ou parcelado antes de comprar</Text>
+                    </View>
+                    <MaterialIcons name="chevron-right" size={22} color={colors.muted} />
+                  </View>
+                </Pressable>
+
                 {/* ── Ad Banner ── */}
                 {!isPremium && <AdBanner />}
 
@@ -1181,6 +1200,16 @@ export default function HomeScreen() {
                     <MaterialIcons name="timeline" size={21} color="#0EA5E9" />
                   </View>
                   <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Planejamento</Text>
+                </View>
+              </Pressable>
+
+              {/* Posso comprar? */}
+              <Pressable onPress={() => { closeDrawer(); setTimeout(() => router.push('/simulator'), 300); }} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, paddingVertical: 13 }}>
+                  <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: '#F9731615', alignItems: 'center', justifyContent: 'center' }}>
+                    <MaterialIcons name="shopping-bag" size={21} color="#F97316" />
+                  </View>
+                  <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Posso comprar?</Text>
                 </View>
               </Pressable>
 

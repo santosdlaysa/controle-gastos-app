@@ -210,6 +210,15 @@ export default function PlanningScreen() {
         </Pressable>
         <Text style={{ flex: 1, fontSize: 22, fontWeight: '800', color: colors.foreground }}>Planejamento</Text>
         {fetching && !loading && <ActivityIndicator size="small" color={colors.tint} />}
+        <Pressable
+          onPress={() => router.push('/simulator')}
+          accessibilityRole="button"
+          accessibilityLabel="Posso comprar? Simular uma compra"
+          style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16, backgroundColor: colors.tint + '18' }]}
+        >
+          <MaterialIcons name="shopping-bag" size={16} color={colors.tint} />
+          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.tint }}>Posso comprar?</Text>
+        </Pressable>
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }}>

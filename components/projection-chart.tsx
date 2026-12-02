@@ -178,3 +178,46 @@ export function DebtChart({ months }: { months: { month: string; debtRemainingCe
     </View>
   );
 }
+
+/**
+ * Simulador: saldo previsto ao fim de cada mês sem a compra (tracejado) e com
+ * a compra (pontos vermelhos quando fica negativo).
+ */
+export function ComparisonChart({ months }: { months: { month: string; baselineCents: number; simulatedCents: number }[] }) {
+  const colors = useColors();
+  const { width, onLayout } = useWidth();
+  const n = months.length;
+  const values = months.flatMap((m) => [m.baselineCents, m.simulatedCents]);
+  const s = width > 0 ? scale(width, n, values) : null;
+  const max = Math.max(0, ...values);
+  const min = Math.min(0, ...values);
+  const points = (pick: (m: (typeof months)[number]) => number) => (s ? months.map((m, i) => `${s.x(i)},${s.y(pick(m))}`).join(' ') : '');
+
+  return (
+    <View>
+      <View onLayout={onLayout} style={{ height: HEIGHT }}>
+        {s && (
+          <Svg width={width} height={HEIGHT}>
+            <Line x1={PAD.left} x2={width - PAD.right} y1={s.y(0)} y2={s.y(0)} stroke={colors.border} strokeWidth={1} />
+            <Polyline points={points((m) => m.baselineCents)} fill="none" stroke={colors.muted} strokeWidth={2} strokeDasharray="5,4" />
+            <Polyline points={points((m) => m.simulatedCents)} fill="none" stroke={colors.primary} strokeWidth={2} />
+            {months.map((m, i) =>
+              m.simulatedCents < 0 || n <= 12 ? (
+                <Circle key={m.month} cx={s.x(i)} cy={s.y(m.simulatedCents)} r={m.simulatedCents < 0 ? 3.5 : 2.5} fill={m.simulatedCents < 0 ? colors.error : colors.primary} />
+              ) : null,
+            )}
+            <SvgText x={PAD.left} y={PAD.top - 4} fontSize={9} fill={colors.muted}>{compactBRL(max)}</SvgText>
+            {min < 0 && <SvgText x={PAD.left} y={HEIGHT - PAD.bottom + 10} fontSize={9} fill={colors.muted}>{compactBRL(min)}</SvgText>}
+            <XLabels months={months.map((m) => m.month)} s={s} color={colors.muted} />
+          </Svg>
+        )}
+      </View>
+      <Legend
+        items={[
+          { color: colors.muted, label: 'Saldo sem a compra', line: true },
+          { color: colors.primary, label: 'Saldo com a compra', line: true },
+        ]}
+      />
+    </View>
+  );
+}
