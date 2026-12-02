@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo } from 'react';
 import {
   View, Text, ScrollView, Pressable, ActivityIndicator,
-  TouchableOpacity, FlatList, TextInput, Alert, Modal,
+  TouchableOpacity, FlatList, TextInput, Modal,
   KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -21,6 +21,7 @@ import { Toast, useToast } from '@/components/toast';
 import { showInstallmentsResult, showMoveResult } from '@/lib/expense-feedback';
 import { TransferModal } from '@/components/transfer-modal';
 import { formatBRL, fromCents, parseBRL, toCents } from '@/shared/money';
+import { showAlert } from '@/lib/alert';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -547,7 +548,7 @@ export default function BankDetailScreen() {
                   const received = bankReceivedInput.trim() ? parseBRL(bankReceivedInput) : 0;
                   // Saldo de conta pode ser negativo (cheque especial); limite de cartão não
                   if (base == null || received == null || (paymentTypeFilter === 'credit' && base < 0)) {
-                    Alert.alert('Valor inválido', 'Digite um valor válido, como 1.500,00.');
+                    showAlert('Valor inválido', 'Digite um valor válido, como 1.500,00.');
                     return;
                   }
                   // Fechamento e vencimento: os dois (1 a 31, dias diferentes) ou nenhum
@@ -557,7 +558,7 @@ export default function BankDetailScreen() {
                   if (paymentTypeFilter === 'credit' && (
                     (closingDay == null) !== (dueDay == null) || !validDay(closingDay) || !validDay(dueDay) || (closingDay != null && closingDay === dueDay)
                   )) {
-                    Alert.alert('Datas inválidas', 'Informe o dia do fechamento e o do vencimento (de 1 a 31, em dias diferentes), ou deixe os dois em branco.');
+                    showAlert('Datas inválidas', 'Informe o dia do fechamento e o do vencimento (de 1 a 31, em dias diferentes), ou deixe os dois em branco.');
                     return;
                   }
                   const cycleChanged = closingDay !== (bank.closingDay ?? null) || dueDay !== (bank.dueDay ?? null);
@@ -570,7 +571,7 @@ export default function BankDetailScreen() {
                       ...(paymentTypeFilter === 'credit' && cycleChanged && { closingDay, dueDay }),
                     });
                   } catch {
-                    Alert.alert('Erro', 'Não foi possível salvar. Tente novamente.');
+                    showAlert('Erro', 'Não foi possível salvar. Tente novamente.');
                     return;
                   }
                   await Promise.all([

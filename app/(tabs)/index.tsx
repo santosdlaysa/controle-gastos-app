@@ -6,7 +6,6 @@ import {
   Pressable,
   ActivityIndicator,
   TextInput,
-  Alert,
   Modal,
   Share,
   Platform,
@@ -42,6 +41,7 @@ import { brl, monthName, SummaryGate, type SummaryState } from '@/components/hom
 import { BudgetCard, ForecastCard, IncomeExpensesCard } from '@/components/home/month-cards';
 import { AlertsCard, EndingInstallmentsCard, InvoicesCard, PlanningShortcuts } from '@/components/home/commitments';
 import { PendingExpensesCard } from '@/components/home/pending-expenses';
+import { showAlert } from '@/lib/alert';
 
 const BANK_PALETTE = ['#6366F1','#EC4899','#F59E0B','#10B981','#3B82F6','#EF4444','#8B5CF6','#14B8A6','#F97316','#06B6D4'];
 function bankColor(name: string) {
@@ -341,7 +341,7 @@ export default function HomeScreen() {
   const handleLogout = useCallback(() => {
     closeDrawer();
     setTimeout(() => {
-      Alert.alert('Sair', 'Deseja deslogar da sua conta?', [
+      showAlert('Sair', 'Deseja deslogar da sua conta?', [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Sair', style: 'destructive', onPress: logout },
       ]);
@@ -361,7 +361,7 @@ export default function HomeScreen() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     }
     const alsoCard = bank.isCredit || bank.creditLimit != null;
-    Alert.alert(
+    showAlert(
       'Excluir conta',
       `Deseja excluir "${bank.name}"?${alsoCard ? ' O cartão de crédito desse banco também será removido.' : ''} As despesas já lançadas não serão apagadas.`,
       [
@@ -374,7 +374,7 @@ export default function HomeScreen() {
               await deleteBankMut.mutateAsync({ id: bank.id });
               showToast('Conta excluída', 'info');
             } catch {
-              Alert.alert('Erro', 'Não foi possível excluir a conta. Tente novamente.');
+              showAlert('Erro', 'Não foi possível excluir a conta. Tente novamente.');
             }
           },
         },
@@ -552,7 +552,7 @@ export default function HomeScreen() {
       await updateExpense(exp.id, { paid: true });
       showToast('Despesa marcada como paga');
     } catch {
-      Alert.alert('Erro', 'Não foi possível marcar a despesa como paga. Tente novamente.');
+      showAlert('Erro', 'Não foi possível marcar a despesa como paga. Tente novamente.');
     }
   }, [updateExpense, showToast]);
   const openExpenseEdit = useCallback((exp: Expense) => {
@@ -1495,13 +1495,13 @@ export default function HomeScreen() {
                   const base = parseBRL(bankBalanceInput);
                   const received = bankReceivedInput.trim() ? parseBRL(bankReceivedInput) : 0;
                   // Saldo de conta pode ser negativo (cheque especial)
-                  if (base == null || received == null) { Alert.alert('Valor inválido', 'Digite um saldo válido, como 1.500,00.'); return; }
+                  if (base == null || received == null) { showAlert('Valor inválido', 'Digite um saldo válido, como 1.500,00.'); return; }
                   const total = fromCents(toCents(base) + toCents(received));
                   if (!bankBalanceTarget) return;
                   try {
                     await updateBankLimits.mutateAsync({ id: bankBalanceTarget.id, debitBalance: total });
                   } catch {
-                    Alert.alert('Erro', 'Não foi possível salvar o saldo. Tente novamente.');
+                    showAlert('Erro', 'Não foi possível salvar o saldo. Tente novamente.');
                     return;
                   }
                   // O saldo das contas entra no limite seguro do orçamento

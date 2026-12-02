@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Modal, View, Text, TextInput, Pressable, ScrollView, Alert } from 'react-native';
+import { Modal, View, Text, TextInput, Pressable, ScrollView } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColors } from '@/hooks/use-colors';
 import { UserCategory } from '@/types/expense';
+import { showAlert } from '@/lib/alert';
 
 const COLORS = [
   '#EF4444', '#F97316', '#F59E0B', '#EAB308',
@@ -46,7 +47,7 @@ export function CategoryEditModal({ visible, category, onClose, onSave }: Props)
 
   const handleSave = () => {
     if (!label.trim()) {
-      Alert.alert('Erro', 'Nome da categoria é obrigatório');
+      showAlert('Erro', 'Nome da categoria é obrigatório');
       return;
     }
     if (!category) return;

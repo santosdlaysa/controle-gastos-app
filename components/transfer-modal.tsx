@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import {
   Modal, View, Text, TextInput, Pressable,
-  Alert, KeyboardAvoidingView, Platform, ScrollView,
+  KeyboardAvoidingView, Platform, ScrollView,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { fromCents, parseBRL, toCents } from '@/shared/money';
+import { showAlert } from '@/lib/alert';
 
 function fmt(v: number) {
   return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -41,11 +42,11 @@ export function TransferModal({ visible, fromBank, onClose, onSuccess }: Props) 
   const selectedDest = destinations.find(b => b.id === toId);
 
   async function handleTransfer() {
-    if (!toId) { Alert.alert('Erro', 'Selecione a conta de destino'); return; }
+    if (!toId) { showAlert('Erro', 'Selecione a conta de destino'); return; }
     const value = parseBRL(amount);
-    if (value == null || value <= 0) { Alert.alert('Erro', 'Digite um valor válido'); return; }
+    if (value == null || value <= 0) { showAlert('Erro', 'Digite um valor válido'); return; }
     if (fromBalance !== null && toCents(value) > toCents(fromBalance)) {
-      Alert.alert('Saldo insuficiente', `Saldo disponível: R$ ${fmt(fromBalance)}`);
+      showAlert('Saldo insuficiente', `Saldo disponível: R$ ${fmt(fromBalance)}`);
       return;
     }
     setSaving(true);
@@ -63,7 +64,7 @@ export function TransferModal({ visible, fromBank, onClose, onSuccess }: Props) 
       onSuccess();
       onClose();
     } catch (err: any) {
-      Alert.alert('Erro', err?.message ?? 'Não foi possível realizar a transferência');
+      showAlert('Erro', err?.message ?? 'Não foi possível realizar a transferência');
     } finally {
       setSaving(false);
     }

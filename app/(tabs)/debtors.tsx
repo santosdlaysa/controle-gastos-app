@@ -6,7 +6,6 @@ import {
   ScrollView,
   TextInput,
   Modal,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
@@ -17,6 +16,7 @@ import { ScreenContainer } from '@/components/screen-container';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { fromCents, parseBRL, toCents } from '@/shared/money';
+import { showAlert } from '@/lib/alert';
 
 function fmt(v: number) {
   return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -85,41 +85,41 @@ export default function DebtorsScreen() {
     try {
       if (modalMode.type === 'create') {
         const trimName = nameInput.trim();
-        if (!trimName) { Alert.alert('Nome obrigatório'); return; }
+        if (!trimName) { showAlert('Nome obrigatório'); return; }
         const amount = amountInput.trim() ? parseBRL(amountInput) : 0;
-        if (amount == null || amount < 0) { Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
+        if (amount == null || amount < 0) { showAlert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
         await createMutation.mutateAsync({ name: trimName, totalOwed: amount });
         showToast('Devedor cadastrado!');
         closeModal();
       } else if (modalMode.type === 'edit_name') {
         const trimName = nameInput.trim();
-        if (!trimName) { Alert.alert('Nome obrigatório'); return; }
+        if (!trimName) { showAlert('Nome obrigatório'); return; }
         await updateMutation.mutateAsync({ id: modalMode.id, name: trimName, mode: 'rename' });
         showToast('Nome atualizado!');
         closeModal();
       } else if (modalMode.type === 'add') {
         const amount = parseBRL(amountInput);
-        if (amount == null || amount <= 0) { Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
+        if (amount == null || amount <= 0) { showAlert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
         await updateMutation.mutateAsync({ id: modalMode.id, amount, mode: 'add' });
         showToast('Dívida adicionada!');
         closeModal();
       } else if (modalMode.type === 'subtract') {
         const amount = parseBRL(amountInput);
-        if (amount == null || amount <= 0) { Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
+        if (amount == null || amount <= 0) { showAlert('Valor inválido', 'Informe um valor como 1.500,00.'); return; }
         await updateMutation.mutateAsync({ id: modalMode.id, amount, mode: 'subtract' });
         showToast('Pagamento registrado!');
         closeModal();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao salvar';
-      Alert.alert('Erro', msg);
+      showAlert('Erro', msg);
     } finally {
       setSaving(false);
     }
   }
 
   function handleDelete(id: number, name: string) {
-    Alert.alert('Excluir devedor', `Remover "${name}"?`, [
+    showAlert('Excluir devedor', `Remover "${name}"?`, [
       { text: 'Cancelar', style: 'cancel' },
       {
         text: 'Excluir', style: 'destructive', onPress: async () => {

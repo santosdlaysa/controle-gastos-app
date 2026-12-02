@@ -8,7 +8,6 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Modal,
   Pressable,
@@ -17,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
+import { showAlert } from '@/lib/alert';
 
 type BankItem = { id: number; name: string; creditLimit?: string | null; debitBalance?: string | null };
 
@@ -112,7 +112,7 @@ function LimitsModal({
     const credit = creditInput.trim() ? parseBRL(creditInput) : null;
     const debit = debitInput.trim() ? parseBRL(debitInput) : null;
     if ((creditInput.trim() && (credit == null || credit < 0)) || (debitInput.trim() && debit == null)) {
-      Alert.alert('Erro', 'Digite valores válidos, como 1.500,00.');
+      showAlert('Erro', 'Digite valores válidos, como 1.500,00.');
       return;
     }
     setSaving(true);
@@ -201,14 +201,14 @@ export default function BankSelectScreen() {
       setNewBankName('');
       setCreateModalVisible(false);
     } catch (err: any) {
-      Alert.alert('Erro', err?.message ?? 'Não foi possível cadastrar o banco.');
+      showAlert('Erro', err?.message ?? 'Não foi possível cadastrar o banco.');
     } finally {
       setSaving(false);
     }
   }
 
   function confirmDelete(item: BankItem) {
-    Alert.alert(
+    showAlert(
       'Remover banco',
       `Deseja remover "${item.name}"?`,
       [

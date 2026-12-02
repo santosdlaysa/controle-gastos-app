@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   View, Text, FlatList, Pressable, ActivityIndicator,
-  Alert, Modal, TextInput,
+  Modal, TextInput,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -10,6 +10,7 @@ import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { parseBRL } from '@/shared/money';
+import { showAlert } from '@/lib/alert';
 
 export default function BanksScreen() {
   const router = useRouter();
@@ -37,7 +38,7 @@ export default function BanksScreen() {
     const creditLimit = newCreditLimit.trim() ? parseBRL(newCreditLimit) : null;
     const debitBalance = newDebitBalance.trim() ? parseBRL(newDebitBalance) : null;
     if ((newCreditLimit.trim() && (creditLimit == null || creditLimit < 0)) || (newDebitBalance.trim() && debitBalance == null)) {
-      Alert.alert('Valor inválido', 'Informe um valor como 1.500,00.');
+      showAlert('Valor inválido', 'Informe um valor como 1.500,00.');
       return;
     }
     setSaving(true);
@@ -50,14 +51,14 @@ export default function BanksScreen() {
       setModalVisible(false);
       showToast('Conta cadastrada!');
     } catch (err: any) {
-      Alert.alert('Erro', err?.message ?? 'Não foi possível cadastrar o banco.');
+      showAlert('Erro', err?.message ?? 'Não foi possível cadastrar o banco.');
     } finally {
       setSaving(false);
     }
   }
 
   function confirmDelete(item: { id: number; name: string }) {
-    Alert.alert(
+    showAlert(
       'Remover banco',
       `Deseja remover "${item.name}"? As despesas associadas não serão excluídas.`,
       [

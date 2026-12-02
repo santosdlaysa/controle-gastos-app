@@ -7,7 +7,6 @@ import {
   TextInput,
   Pressable,
   ScrollView,
-  Alert,
 } from 'react-native';
 import {
   UberEntry,
@@ -19,6 +18,7 @@ import {
   UBER_EARNING_CATEGORY_LABELS,
   UBER_EXPENSE_CATEGORY_LABELS,
 } from '@/types/uber-earnings';
+import { showAlert } from '@/lib/alert';
 
 interface UberEarningModalProps {
   visible: boolean;
@@ -70,12 +70,12 @@ export function UberEarningModal({
 
   const handleSave = () => {
     if (!description.trim()) {
-      Alert.alert('Erro', 'Descrição é obrigatória');
+      showAlert('Erro', 'Descrição é obrigatória');
       return;
     }
     const numValue = parseBRL(value);
     if (numValue == null || numValue <= 0) {
-      Alert.alert('Erro', 'Valor deve ser um número positivo');
+      showAlert('Erro', 'Valor deve ser um número positivo');
       return;
     }
     onSave({
@@ -89,7 +89,7 @@ export function UberEarningModal({
 
   const handleDelete = () => {
     if (!earning) return;
-    Alert.alert(
+    showAlert(
       'Confirmar exclusão',
       `Tem certeza que deseja deletar "${earning.description}"?`,
       [

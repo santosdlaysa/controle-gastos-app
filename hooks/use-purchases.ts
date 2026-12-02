@@ -1,7 +1,8 @@
 import { useCallback, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Purchases, { CustomerInfo, LOG_LEVEL, PurchasesPackage } from "react-native-purchases";
-import { Platform, Alert } from "react-native";
+import { Platform } from "react-native";
+import { showAlert } from "@/lib/alert";
 
 const REVENUECAT_API_KEY =
   Platform.OS === "ios"
@@ -82,11 +83,11 @@ export function usePurchases() {
       const active = hasActiveEntitlement(customerInfo);
       setPremium(active);
       if (active) {
-        Alert.alert("Sucesso!", "Assinatura ativada! Anúncios removidos. Obrigado pelo apoio!");
+        showAlert("Sucesso!", "Assinatura ativada! Anúncios removidos. Obrigado pelo apoio!");
       }
     } catch (e: any) {
       if (!e.userCancelled) {
-        Alert.alert("Erro", "Não foi possível concluir a compra. Tente novamente.");
+        showAlert("Erro", "Não foi possível concluir a compra. Tente novamente.");
       }
     } finally {
       setPurchasing(false);
@@ -99,12 +100,12 @@ export function usePurchases() {
       const active = hasActiveEntitlement(await Purchases.restorePurchases());
       setPremium(active);
       if (active) {
-        Alert.alert("Assinatura restaurada!", "Seus anúncios foram removidos.");
+        showAlert("Assinatura restaurada!", "Seus anúncios foram removidos.");
       } else {
-        Alert.alert("Nenhuma compra encontrada", "Não encontramos nenhuma compra anterior.");
+        showAlert("Nenhuma compra encontrada", "Não encontramos nenhuma compra anterior.");
       }
     } catch {
-      Alert.alert("Erro", "Não foi possível restaurar. Tente novamente.");
+      showAlert("Erro", "Não foi possível restaurar. Tente novamente.");
     } finally {
       setPurchasing(false);
     }

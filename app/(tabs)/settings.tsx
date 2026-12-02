@@ -5,7 +5,6 @@ import {
   View,
   TextInput,
   TouchableOpacity,
-  Alert,
   Switch,
   ActivityIndicator,
   Modal,
@@ -30,6 +29,7 @@ import { SectionLabel } from '@/components/ui/section';
 import { usePurchases } from '@/hooks/use-purchases';
 import { formatBRL, fromCents, toCents, toMoneyInput } from '@/shared/money';
 import { budgetFormPayload } from '@/lib/budget-form';
+import { showAlert } from '@/lib/alert';
 
 const getCurrentMonth = () => {
   const now = new Date();
@@ -235,7 +235,7 @@ export default function SettingsScreen() {
   };
 
   const handleLogout = () => {
-    Alert.alert('Sair', 'Deseja deslogar da sua conta?', [
+    showAlert('Sair', 'Deseja deslogar da sua conta?', [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Sair', style: 'destructive', onPress: logout },
     ]);
@@ -252,7 +252,7 @@ export default function SettingsScreen() {
       await deleteAccountMutation.mutateAsync();
       await logout();
     } catch {
-      Alert.alert('Erro', 'Não foi possível excluir a conta. Tente novamente.');
+      showAlert('Erro', 'Não foi possível excluir a conta. Tente novamente.');
     } finally {
       setDeletingAccount(false);
     }
@@ -923,7 +923,7 @@ export default function SettingsScreen() {
                       <MaterialIcons name={isEditing ? 'expand-less' : 'edit'} size={18} color={colors.muted} style={{ marginRight: 8 }} />
                       <Pressable
                         onPress={() => {
-                          Alert.alert('Excluir categoria', `Excluir "${cat.label}"? As despesas existentes mantêm a categoria.`, [
+                          showAlert('Excluir categoria', `Excluir "${cat.label}"? As despesas existentes mantêm a categoria.`, [
                             { text: 'Cancelar', style: 'cancel' },
                             { text: 'Excluir', style: 'destructive', onPress: async () => {
                               try {

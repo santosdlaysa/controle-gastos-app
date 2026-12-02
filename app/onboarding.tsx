@@ -5,7 +5,6 @@ import {
   Pressable,
   TextInput,
   ScrollView,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Dimensions,
@@ -19,6 +18,7 @@ import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { parseBRL, toCents } from '@/shared/money';
+import { showAlert } from '@/lib/alert';
 
 const ONBOARDING_DISMISSED_KEY = 'onboarding_checklist_dismissed';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -84,7 +84,7 @@ export default function OnboardingScreen() {
   async function handleCreateBank() {
     const name = bankName.trim();
     if (!name) {
-      Alert.alert('Atenção', 'Digite o nome do banco ou cartão.');
+      showAlert('Atenção', 'Digite o nome do banco ou cartão.');
       return;
     }
     setSavingBank(true);
@@ -92,7 +92,7 @@ export default function OnboardingScreen() {
       await createBank.mutateAsync({ name, isCredit });
       setBankCreated(true);
     } catch (err: any) {
-      Alert.alert('Erro', err?.message ?? 'Não foi possível cadastrar.');
+      showAlert('Erro', err?.message ?? 'Não foi possível cadastrar.');
     } finally {
       setSavingBank(false);
     }
@@ -101,15 +101,15 @@ export default function OnboardingScreen() {
   async function handleSaveIncome() {
     const [salaryNum, valeNum, otherNum] = [salary, vale, other].map((v) => (v.trim() ? parseBRL(v) : 0));
     if (salaryNum == null || valeNum == null || otherNum == null) {
-      Alert.alert('Erro', 'Informe valores como 1.500,00.');
+      showAlert('Erro', 'Informe valores como 1.500,00.');
       return;
     }
     if (salaryNum < 0 || valeNum < 0 || otherNum < 0) {
-      Alert.alert('Erro', 'Os valores não podem ser negativos.');
+      showAlert('Erro', 'Os valores não podem ser negativos.');
       return;
     }
     if (salaryMode === 'gross' && salaryNum === 0) {
-      Alert.alert('Atenção', 'Informe o salário bruto ou escolha “Líquido”.');
+      showAlert('Atenção', 'Informe o salário bruto ou escolha “Líquido”.');
       return;
     }
     setSavingIncome(true);
@@ -123,7 +123,7 @@ export default function OnboardingScreen() {
       });
       setIncomeCreated(true);
     } catch {
-      Alert.alert('Erro', 'Não foi possível salvar a renda.');
+      showAlert('Erro', 'Não foi possível salvar a renda.');
     } finally {
       setSavingIncome(false);
     }
