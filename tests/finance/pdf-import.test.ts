@@ -53,6 +53,23 @@ describe("leitura de fatura em PDF", () => {
     expect(parsed.items).toEqual([{ date: "2026-12-02", description: "Padaria Central", amountCents: 1850, kind: "purchase" }]);
   });
 
+  it("valores a partir de R$ 1.000 sem ponto de milhar não são descartados", () => {
+    const text = [
+      "Vencimento: 12/04/2026",
+      "Total a pagar R$ 3699,00",
+      "05/03 Notebook 2499,00",
+      "06/03 Celular 1.200,00",
+      "07/03 Estorno Loja -1500,00",
+    ].join("\n");
+    const parsed = parseInvoiceText(text, "2026-01");
+    expect(parsed.statedTotalCents).toBe(369900);
+    expect(parsed.items).toEqual([
+      { date: "2026-03-05", description: "Notebook", amountCents: 249900, kind: "purchase" },
+      { date: "2026-03-06", description: "Celular", amountCents: 120000, kind: "purchase" },
+      { date: "2026-03-07", description: "Estorno Loja", amountCents: 150000, kind: "refund" },
+    ]);
+  });
+
   it("recusa arquivo que não é PDF ou acima de 5 MB", () => {
     expect(() => decodePdf(Buffer.from("texto qualquer").toString("base64"))).toThrow("não é um PDF");
     const big = Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(5 * 1024 * 1024)]);

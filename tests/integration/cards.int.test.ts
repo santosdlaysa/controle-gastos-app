@@ -147,6 +147,27 @@ describeDb("cartões de crédito e faturas", () => {
       expect(await balance()).toBe("950.00");
     });
 
+    it("mesmo pagamento total enviado duas vezes em paralelo: um registro e um desconto", async () => {
+      const input = { bankId: cardId, competence: "2026-04", amountCents: 25000, paymentBankId: accountId, paidAt: "2026-04-10", clientRequestId: "req-paralelo" };
+      const results = await Promise.all([api.card.payInvoice(input), api.card.payInvoice(input)]);
+      expect(results.map((r) => r.status)).toEqual(["paid", "paid"]);
+      expect(results[0].paymentId).toBe(results[1].paymentId);
+      expect(await count("credit_card_payments", user.id)).toBe(1);
+      expect(await balance()).toBe("750.00");
+    });
+
+    it("compra lançada numa fatura já paga: pagar o restante marca também a compra nova", async () => {
+      await api.card.payInvoice({ bankId: cardId, competence: "2026-04", amountCents: 25000, paidAt: "2026-04-10", clientRequestId: "req-antes" });
+      const { id } = await buy("Esquecida", 30, "2026-03-20");
+      expect(await invoice("2026-04")).toMatchObject({ status: "partial", remainingCents: 3000 });
+
+      await api.card.payInvoice({ bankId: cardId, competence: "2026-04", amountCents: 3000, paidAt: "2026-04-11", clientRequestId: "req-resto" });
+      const inv = await invoice("2026-04");
+      expect(inv.status).toBe("paid");
+      expect(inv.items.find((i) => i.id === id)?.paid).toBe(true);
+      expect(inv.items.every((i) => i.paid)).toBe(true);
+    });
+
     it("valor acima do restante é recusado; pago por fora não mexe em saldo", async () => {
       await expect(
         api.card.payInvoice({ bankId: cardId, competence: "2026-04", amountCents: 25001, paidAt: "2026-04-10", clientRequestId: "req-acima" }),

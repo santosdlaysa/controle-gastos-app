@@ -403,10 +403,23 @@ async function syncInvoiceRow(
     })
     .where(and(eq(creditCardInvoices.id, invoice.id), eq(creditCardInvoices.userId, userId)));
 
-  if (nowPaid !== wasPaid) {
+  // Paga: marca também as compras lançadas depois do último sync (o status
+  // gravado pode estar desatualizado, e a leitura mostrava "parcial").
+  if (nowPaid) {
     await tx
       .update(expenses)
-      .set({ paid: nowPaid, updatedAt: new Date() })
+      .set({ paid: true, updatedAt: new Date() })
+      .where(
+        and(
+          cardExpensesWhere(userId, card),
+          eq(invoiceMonthOf, invoice.competence),
+          sql`${expenses.paid} IS NOT TRUE`,
+        ),
+      );
+  } else if (wasPaid) {
+    await tx
+      .update(expenses)
+      .set({ paid: false, updatedAt: new Date() })
       .where(and(cardExpensesWhere(userId, card), eq(invoiceMonthOf, invoice.competence)));
   }
   return summary;
@@ -460,6 +473,11 @@ export async function payInvoice(db: Db, userId: number, input: PayInvoiceInput,
     if (repeated) return repeated;
 
     const invoice = await ensureInvoiceLocked(tx, userId, card, input.competence);
+    // A mesma requisição repetida em paralelo esperou a trava da fatura: se a
+    // outra gravou o pagamento, devolve ele (sem isso, um pagamento total
+    // repetido seria recusado como "sem valor a pagar")
+    const concurrent = await previous();
+    if (concurrent) return concurrent;
     const totals = (await invoiceTotalsByCompetence(tx, userId, card, [input.competence])).get(input.competence) ?? emptyTotals();
     const remaining = totals.purchasesCents + totals.creditsCents - totals.paidCents;
     if (remaining <= 0) throw new TRPCError({ code: "BAD_REQUEST", message: "Esta fatura não tem valor a pagar" });

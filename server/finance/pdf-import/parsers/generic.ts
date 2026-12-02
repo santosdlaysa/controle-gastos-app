@@ -30,6 +30,12 @@ function fullYear(y: string): number {
   return y.length === 2 ? 2000 + n : n;
 }
 
+/**
+ * Valor em reais: "1.234,56" (com milhar) ou "1234,56" (sem). Sem a segunda
+ * forma, compras a partir de R$ 1.000 impressas sem ponto eram descartadas.
+ */
+const AMOUNT = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}`;
+
 /** Competência do vencimento ("Vencimento: 10/01/2027", "Data de vencimento 10 JAN 2027"). */
 export function detectDueCompetence(text: string): Competence | null {
   const numeric = /venc(?:imento|e em)?[^\d\n]{0,30}(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/i.exec(text);
@@ -46,13 +52,20 @@ export function detectDueCompetence(text: string): Competence | null {
 }
 
 /** Total declarado ("Total a pagar R$ 1.234,56", "Total da fatura: 1.234,56"). */
+const STATED_TOTAL_RE = new RegExp(
+  String.raw`(?:total\s+(?:a\s+pagar|da\s+fatura|desta\s+fatura)|valor\s+total(?:\s+da\s+fatura)?)[^\d\n-]{0,30}(-?\s*${AMOUNT})`,
+  "i",
+);
+
 export function detectStatedTotal(text: string): number | null {
-  const match = /(?:total\s+(?:a\s+pagar|da\s+fatura|desta\s+fatura)|valor\s+total(?:\s+da\s+fatura)?)[^\d\n-]{0,30}(-?\s*\d{1,3}(?:\.\d{3})*,\d{2})/i.exec(text);
+  const match = STATED_TOTAL_RE.exec(text);
   return match ? parseBRLCents(match[1]) : null;
 }
 
-const LINE_RE =
-  /^(\d{1,2})[/.\s-]+(\d{1,2}|[A-Za-zç]{3})\.?(?:[/.-](\d{2,4}))?\s+(.+?)\s+(-\s*)?(?:R\$\s*)?(-\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})(\s*-|\s+[CD])?$/i;
+const LINE_RE = new RegExp(
+  String.raw`^(\d{1,2})[/.\s-]+(\d{1,2}|[A-Za-zç]{3})\.?(?:[/.-](\d{2,4}))?\s+(.+?)\s+(-\s*)?(?:R\$\s*)?(-\s*)?(${AMOUNT})(\s*-|\s+[CD])?$`,
+  "i",
+);
 
 /** Linhas que não são lançamentos (pagamento da fatura anterior, totais, saldos). */
 const SKIP_RE = /pagamento\s+(?:recebido|efetuado|de\s+fatura|da\s+fatura|em\b)|saldo\s+(?:anterior|em\s+atraso)|total\s+(?:a\s+pagar|da\s+fatura|de\s+(?:compras|lan[cç]amentos))|limite\s+(?:total|dispon[ií]vel)/i;
