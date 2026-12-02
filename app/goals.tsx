@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
 import { ScreenContainer } from '@/components/screen-container';
 import { Toast, useToast } from '@/components/toast';
-import { Chip, ErrorText, MoneyField, PrimaryButton, SheetModal, errorMessage, localToday, requestId } from '@/components/ui/sheet-form';
+import { Chip, ErrorText, MoneyField, PrimaryButton, SheetModal, TextField, errorMessage, localToday, requestId } from '@/components/ui/sheet-form';
 import { Card, SectionLabel } from '@/components/ui/section';
 import { useColors } from '@/hooks/use-colors';
 import { useGoals, type GoalDetail, type GoalItem } from '@/hooks/use-goals';
@@ -77,26 +77,6 @@ function Badge({ label, color }: { label: string; color: string }) {
   return (
     <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, backgroundColor: color + '20' }}>
       <Text style={{ fontSize: 11, fontWeight: '700', color }}>{label}</Text>
-    </View>
-  );
-}
-
-function Field({ label, hint, value, onChange, placeholder, keyboardType }: {
-  label: string; hint?: string; value: string; onChange: (v: string) => void; placeholder?: string; keyboardType?: 'default' | 'number-pad';
-}) {
-  const colors = useColors();
-  return (
-    <View>
-      <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginBottom: 6 }}>{label}</Text>
-      <TextInput
-        value={value}
-        onChangeText={onChange}
-        placeholder={placeholder}
-        placeholderTextColor={colors.muted}
-        keyboardType={keyboardType ?? 'default'}
-        style={{ borderWidth: 1.5, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, fontSize: 15, color: colors.foreground, backgroundColor: colors.surface }}
-      />
-      {!!hint && <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }}>{hint}</Text>}
     </View>
   );
 }
@@ -225,7 +205,7 @@ function GoalForm({ goal, accounts, actions, onClose, showToast }: {
   const savingAccounts = accounts.filter((a) => !a.isCredit);
   return (
     <SheetModal visible title={goal ? 'Editar meta' : 'Nova meta'} onClose={onClose}>
-      <Field label="Nome" value={name} onChange={setName} placeholder="Ex.: Viagem para o Nordeste" />
+      <TextField label="Nome" value={name} onChange={setName} placeholder="Ex.: Viagem para o Nordeste" />
       <View>
         <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginBottom: 6 }}>Tipo</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -250,7 +230,7 @@ function GoalForm({ goal, accounts, actions, onClose, showToast }: {
       <MoneyField label="Valor desejado" value={target} onChange={setTarget} />
       <MoneyField label="Valor inicial (já guardado)" value={initial} onChange={setInitial} />
       <MoneyField label="Aporte mensal planejado (opcional)" value={planned} onChange={setPlanned} />
-      <Field label="Data limite (opcional)" hint="Mês e ano, como 12/2027." value={deadline} onChange={setDeadline} placeholder="MM/AAAA" />
+      <TextField label="Data limite (opcional)" hint="Mês e ano, como 12/2027." value={deadline} onChange={setDeadline} placeholder="MM/AAAA" />
       <View>
         <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginBottom: 6 }}>Onde o dinheiro fica</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -327,7 +307,7 @@ function ContributeForm({ goal, withdraw, accounts, actions, onClose, showToast 
           : 'Guardar dinheiro não é despesa: o valor continua seu, só fica reservado para a meta.'}
       </Text>
       <MoneyField label="Valor" value={amount} onChange={setAmount} />
-      <Field label="Data" value={date} onChange={setDate} placeholder="DD/MM/AAAA" />
+      <TextField label="Data" value={date} onChange={setDate} placeholder="DD/MM/AAAA" />
       {goal.bankId != null && others.length > 0 && (
         <View>
           <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginBottom: 6 }}>{withdraw ? 'Para onde vai o dinheiro' : 'De onde vem o dinheiro'}</Text>
@@ -342,7 +322,7 @@ function ContributeForm({ goal, withdraw, accounts, actions, onClose, showToast 
           </Text>
         </View>
       )}
-      <Field label="Observação (opcional)" value={note} onChange={setNote} placeholder="Ex.: 13º salário" />
+      <TextField label="Observação (opcional)" value={note} onChange={setNote} placeholder="Ex.: 13º salário" />
       <ErrorText message={error} />
       <PrimaryButton label={withdraw ? 'Confirmar resgate' : 'Guardar'} onPress={submit} loading={actions.contribute.isPending} />
     </SheetModal>
