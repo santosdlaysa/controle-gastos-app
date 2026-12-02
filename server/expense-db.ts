@@ -259,6 +259,7 @@ export type CreateInstallments = { total: number; current: number; amountMode: "
 /**
  * Cria uma despesa. Se for débito em banco com saldo definido, desconta o
  * valor do saldo na mesma transação (regra em server/bank-balance.ts).
+ * Com `clientId`, é idempotente: repetir devolve a já criada (`duplicate`).
  *
  * Parcelas:
  * - `installments` (app novo): cria a parcela `current` em `month` e as
@@ -273,9 +274,22 @@ export async function createExpense(
   userId: number,
   data: ExpenseInput,
   installments?: CreateInstallments,
-): Promise<{ id: number; installmentsCreated: number }> {
+): Promise<{ id: number; installmentsCreated: number; duplicate: boolean }> {
   const db = await requireDb();
   return db.transaction(async (tx) => {
+    // Idempotência por clientId (índice único userId + clientId): a mesma
+    // requisição repetida (toque duplo, nova tentativa) devolve a despesa já
+    // criada, sem descontar o saldo de novo. A trava serializa as paralelas.
+    if (data.clientId) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(7010, ${userId})`);
+      const [existing] = await tx
+        .select({ id: expenses.id })
+        .from(expenses)
+        .where(and(eq(expenses.userId, userId), eq(expenses.clientId, data.clientId)))
+        .limit(1);
+      if (existing) return { id: existing.id, installmentsCreated: 0, duplicate: true };
+    }
+
     const bankId = data.bank ? await upsertBank(tx, userId, data.bank) : null;
 
     let plan: InstallmentPlan | null = null;
@@ -341,7 +355,7 @@ export async function createExpense(
     }
     createdIds.unshift(id);
     await refreshInvoiceMonths(tx, userId, createdIds);
-    return { id, installmentsCreated };
+    return { id, installmentsCreated, duplicate: false };
   });
 }
 

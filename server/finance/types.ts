@@ -274,6 +274,9 @@ export type SnapshotBank = {
   creditLimitCents: Cents | null;
   /** Limite disponível do cartão (card-db); null sem limite. */
   availableLimitCents: Cents | null;
+  /** Ciclo do cartão (null = legado: a fatura é o próprio mês da compra). */
+  closingDay: number | null;
+  dueDay: number | null;
 };
 
 export type SnapshotExpense = {
@@ -294,6 +297,8 @@ export type SnapshotExpense = {
   installmentTotal: number | null;
   /** Crédito de um cartão do usuário: conta só pela fatura (R1). */
   onCard: boolean;
+  /** Compra do simulador (Fase 8): nunca está no saldo; entra como confirmada. */
+  simulated?: boolean;
 };
 
 /** Fatura de um cartão numa competência (mês do vencimento). */
@@ -307,6 +312,8 @@ export type SnapshotInvoice = {
   /** Recorrências no crédito ainda não lançadas que cairão nesta fatura. */
   forecastCents: Cents;
   dueDate: string | null;
+  /** Parcelas de compras simuladas (Fase 8) que cairiam nesta fatura. */
+  simulatedCents?: Cents;
 };
 
 /** Ocorrência de recorrência já lançada em expenses. */
@@ -407,7 +414,11 @@ export type AlertCode =
   | "goal_behind"
   | "goal_overallocated"
   | "balance_stale"
-  | "possible_duplicate_installments";
+  | "possible_duplicate_installments"
+  // Simulador (Fase 8)
+  | "purchase_over_budget"
+  | "card_limit_insufficient"
+  | "goal_delayed";
 
 export type Alert = {
   code: AlertCode;

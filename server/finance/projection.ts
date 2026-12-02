@@ -143,9 +143,10 @@ function monthFlows(s: FinanceSnapshot, ctx: Context, m: Competence): MonthFlows
   for (const e of ctx.expensesByMonth.get(m) ?? []) {
     if (e.expenseType === "variable" && !e.paidWithBenefit) variableSpent += e.valueCents;
     if (e.onCard || e.paidWithBenefit) continue; // R1, R5
-    const status = expenseStatus({ date: e.date, paid: e.paid, balanceApplied: e.balanceApplied, onCard: false }, s.today);
+    // Compra simulada ainda não aconteceu: nunca está no saldo informado
+    const status = e.simulated ? "confirmado" : expenseStatus({ date: e.date, paid: e.paid, balanceApplied: e.balanceApplied, onCard: false }, s.today);
     if (status === "confirmado") {
-      push({ source: "expense", refId: e.id, description: expenseDescription(e), direction: "out", amountCents: e.valueCents, status, date: e.date.slice(0, 10) });
+      push({ source: "expense", refId: e.id, description: expenseDescription(e), direction: "out", amountCents: e.valueCents, status, date: e.date.slice(0, 10), ...(e.simulated && { simulated: true }) });
     } else if (isCurrent) {
       effective.outCents += e.valueCents;
     }
@@ -157,6 +158,7 @@ function monthFlows(s: FinanceSnapshot, ctx: Context, m: Competence): MonthFlows
     if (isCurrent) effective.outCents += inv.paidCents;
     push({ source: "invoice", refId: inv.bankId, description: `Fatura ${name}`, direction: "out", amountCents: inv.remainingCents, status: "confirmado", date: inv.dueDate });
     push({ source: "invoice", refId: inv.bankId, description: `Fatura ${name}: recorrências a lançar`, direction: "out", amountCents: inv.forecastCents, status: "previsto", date: inv.dueDate });
+    push({ source: "invoice", refId: inv.bankId, description: `Fatura ${name}: compra simulada`, direction: "out", amountCents: inv.simulatedCents ?? 0, status: "confirmado", date: inv.dueDate, simulated: true });
   }
 
   // ── Saídas: recorrências ainda não lançadas (R3) ──

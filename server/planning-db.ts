@@ -16,7 +16,18 @@ import {
   loadRevenueReceipts,
   loadRevenues,
 } from "./finance/loader";
-import { currentBudgetStatus, projectMonths, realBalanceCents } from "./finance/projection";
+import { currentBudgetStatus, MAX_PROJECTION_MONTHS, projectMonths, realBalanceCents } from "./finance/projection";
+import {
+  applyScenario,
+  compareScenario,
+  lastAffectedMonth,
+  monthsToCover,
+  planPurchase,
+  type PurchaseBank,
+  type PurchaseInput,
+  type PurchasePlan,
+  type ScenarioComparison,
+} from "./finance/scenario";
 import type { Alert, BudgetStatus, Cents, FinanceSnapshot, ProjectionMonth, SnapshotBank, SnapshotInvoice } from "./finance/types";
 import { loadContributions, loadGoals, loadTargets } from "./goal-db";
 
@@ -125,6 +136,8 @@ export async function loadSnapshot(db: Db, userId: number, today: string, count:
     balanceUpdatedAt: b.balanceUpdatedAt ? b.balanceUpdatedAt.toISOString() : null,
     creditLimitCents: b.creditLimit == null ? null : toCents(b.creditLimit),
     availableLimitCents: available.get(b.id) ?? null,
+    closingDay: b.closingDay,
+    dueDay: b.dueDay,
   }));
 
   const invoices: SnapshotInvoice[] = cardData.flatMap(({ card, invoices }) =>
@@ -267,4 +280,68 @@ export async function getBudgetStatus(db: Db, userId: number, month: Competence,
     loadBudgetExpenses(db, userId, month),
   ]);
   return budgetStatus(resolved, monthExpenses, null, today);
+}
+
+export type SimulationResult = ScenarioComparison & {
+  today: string;
+  currentMonth: Competence;
+  hasBalance: boolean;
+  realBalanceCents: Cents;
+  purchase: PurchasePlan;
+  /** A projeção alcança a última parcela/fatura da compra? (limite de 36 meses) */
+  coversAllInstallments: boolean;
+  baseline: ProjectionMonth[];
+  simulated: ProjectionMonth[];
+};
+
+/**
+ * "Posso comprar?" (Fase 8): projeta com e sem a compra sobre o MESMO
+ * snapshot e o mesmo projectMonths. Só lê; nada é gravado. O horizonte cresce
+ * para alcançar a última parcela (até 36 meses).
+ */
+export async function simulatePurchase(
+  db: Db,
+  userId: number,
+  today: string,
+  input: PurchaseInput,
+  requestedMonths: number,
+): Promise<SimulationResult> {
+  const current = today.slice(0, 7);
+  // O plano só precisa das contas: valida antes de carregar o snapshot inteiro
+  const bankRows = await db
+    .select({ id: banks.id, name: banks.name, isCredit: banks.isCredit, creditLimit: banks.creditLimit, closingDay: banks.closingDay, dueDay: banks.dueDay })
+    .from(banks)
+    .where(eq(banks.userId, userId));
+  const plan = planPurchase(input, bankRows.map(toPurchaseBank), today);
+  const count = monthsToCover(current, requestedMonths, [plan], MAX_PROJECTION_MONTHS);
+
+  const base = await loadSnapshot(db, userId, today, count);
+  const sim = applyScenario(base, { purchases: [plan] });
+  const baseline = projectMonths(base, current, count);
+  const simulated = projectMonths(sim, current, count);
+  const real = realBalanceCents(base.banks);
+
+  return {
+    today,
+    currentMonth: current,
+    hasBalance: real != null,
+    realBalanceCents: real ?? 0,
+    purchase: plan,
+    coversAllInstallments: monthDiff(current, lastAffectedMonth(plan)) < count,
+    baseline,
+    simulated,
+    ...compareScenario(base, sim, [plan], baseline, simulated),
+  };
+}
+
+/** Conta como o plano da compra enxerga (cartão = crédito ou com limite, como no snapshot). */
+export function toPurchaseBank(b: {
+  id: number;
+  name: string;
+  isCredit: boolean;
+  creditLimit: string | null;
+  closingDay: number | null;
+  dueDay: number | null;
+}): PurchaseBank {
+  return { id: b.id, name: b.name, isCard: b.isCredit || b.creditLimit != null, closingDay: b.closingDay, dueDay: b.dueDay };
 }
