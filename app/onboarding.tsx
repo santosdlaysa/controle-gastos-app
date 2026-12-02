@@ -18,7 +18,7 @@ import { ScreenContainer } from '@/components/screen-container';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { parseBRL } from '@/shared/money';
+import { parseBRL, toCents } from '@/shared/money';
 
 const ONBOARDING_DISMISSED_KEY = 'onboarding_checklist_dismissed';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -70,12 +70,13 @@ export default function OnboardingScreen() {
   const bankInputRef = useRef<TextInput>(null);
 
   // Income step
+  const [salaryMode, setSalaryMode] = useState<'net' | 'gross'>('net');
   const [salary, setSalary] = useState('');
   const [vale, setVale] = useState('');
   const [other, setOther] = useState('');
   const [savingIncome, setSavingIncome] = useState(false);
   const [incomeCreated, setIncomeCreated] = useState(false);
-  const updateIncome = trpc.income.update.useMutation({ onSuccess: () => utils.income.get.invalidate() });
+  const updateIncome = trpc.income.updateProfile.useMutation({ onSuccess: () => utils.income.invalidate() });
 
   const step = STEPS[currentStep];
   const isLastStep = currentStep === STEPS.length - 1;
@@ -107,9 +108,19 @@ export default function OnboardingScreen() {
       Alert.alert('Erro', 'Os valores não podem ser negativos.');
       return;
     }
+    if (salaryMode === 'gross' && salaryNum === 0) {
+      Alert.alert('Atenção', 'Informe o salário bruto ou escolha “Líquido”.');
+      return;
+    }
     setSavingIncome(true);
     try {
-      await updateIncome.mutateAsync({ salary: salaryNum, vale: valeNum, other: otherNum });
+      const salaryCents = toCents(salaryNum);
+      await updateIncome.mutateAsync({
+        salaryMode,
+        ...(salaryMode === 'gross' ? { grossSalaryCents: salaryCents } : { netCents: salaryCents }),
+        valeCents: toCents(valeNum),
+        otherCents: toCents(otherNum),
+      });
       setIncomeCreated(true);
     } catch {
       Alert.alert('Erro', 'Não foi possível salvar a renda.');
@@ -322,10 +333,35 @@ export default function OnboardingScreen() {
             <View style={{ gap: 14 }}>
               {!incomeCreated ? (
                 <>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {([['net', 'Líquido'], ['gross', 'Bruto']] as const).map(([key, label]) => {
+                      const active = salaryMode === key;
+                      return (
+                        <Pressable
+                          key={key}
+                          onPress={() => setSalaryMode(key)}
+                          style={({ pressed }) => [{
+                            flex: 1,
+                            opacity: pressed ? 0.7 : 1,
+                            borderRadius: 12,
+                            paddingVertical: 10,
+                            alignItems: 'center',
+                            borderWidth: 1.5,
+                            borderColor: active ? '#10B981' : colors.border,
+                            backgroundColor: active ? '#10B98115' : colors.surface,
+                          }]}
+                        >
+                          <Text style={{ fontSize: 14, fontWeight: active ? '700' : '500', color: active ? '#10B981' : colors.muted }}>
+                            Salário {label.toLowerCase()}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
                   <IncomeInput
                     icon="payments"
                     iconColor="#22C55E"
-                    label="Salário"
+                    label={salaryMode === 'gross' ? 'Salário bruto' : 'Salário líquido (cai na conta)'}
                     value={salary}
                     onChangeText={setSalary}
                     colors={colors}
@@ -333,7 +369,7 @@ export default function OnboardingScreen() {
                   <IncomeInput
                     icon="account-balance-wallet"
                     iconColor="#0a7ea4"
-                    label="Vale"
+                    label="Benefício VA/VR (não entra no saldo)"
                     value={vale}
                     onChangeText={setVale}
                     colors={colors}
@@ -341,11 +377,17 @@ export default function OnboardingScreen() {
                   <IncomeInput
                     icon="add-circle-outline"
                     iconColor="#F59E0B"
-                    label="Outros"
+                    label="Outras rendas fixas"
                     value={other}
                     onChangeText={setOther}
                     colors={colors}
                   />
+
+                  <Text style={{ fontSize: 12, color: colors.muted, lineHeight: 17 }}>
+                    {salaryMode === 'gross'
+                      ? 'Depois, cadastre os descontos em folha (INSS, consignado...) em Configurações › Renda mensal para calcular o líquido.'
+                      : 'Descontos em folha e receitas extras podem ser detalhados depois em Configurações › Renda mensal.'}
+                  </Text>
 
                   <Pressable
                     onPress={handleSaveIncome}

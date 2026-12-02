@@ -93,7 +93,6 @@ export function useExpenses(month: string) {
   const invalidateExpenses = () =>
     Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
   const invalidateBudget = () => utils.budget.get.invalidate({ month });
-  const invalidateIncome = () => utils.income.get.invalidate();
 
   const createMut = trpc.expense.create.useMutation({ onSuccess: invalidateExpenses });
   const updateMut = trpc.expense.update.useMutation({
@@ -125,7 +124,6 @@ export function useExpenses(month: string) {
   const invalidateAllMonths = () => utils.expense.getByMonth.invalidate();
   const generateInstallmentsMut = trpc.expense.generateInstallments.useMutation({ onSuccess: invalidateAllMonths });
   const copyToNextMonthMut = trpc.expense.copyToNextMonth.useMutation({ onSuccess: invalidateAllMonths });
-  const incomeUpdateMut = trpc.income.update.useMutation({ onSuccess: invalidateIncome });
   const budgetTotalMut = trpc.budget.updateTotal.useMutation({ onSuccess: invalidateBudget });
   const budgetCatMut = trpc.budget.updateCategories.useMutation({ onSuccess: invalidateBudget });
   const incomeOverrideMut = trpc.budget.updateIncomeOverride.useMutation();
@@ -194,14 +192,6 @@ export function useExpenses(month: string) {
     return created;
   };
 
-  const updateIncome = async (newIncome: Income) => {
-    await incomeUpdateMut.mutateAsync({
-      salary: newIncome.salary,
-      vale: newIncome.vale,
-      other: newIncome.other,
-    });
-  };
-
   const updateBudget = async (newBudget: number) => {
     await budgetTotalMut.mutateAsync({ month, totalBudget: newBudget });
   };
@@ -209,7 +199,11 @@ export function useExpenses(month: string) {
   const updateIncomeOverride = async (value: number | null) => {
     const targetMonth = month; // captura o mês atual antes de qualquer re-render
     await incomeOverrideMut.mutateAsync({ month: targetMonth, incomeOverride: value });
-    await Promise.all([utils.budget.get.invalidate({ month: targetMonth }), utils.history.getSummaries.invalidate()]);
+    await Promise.all([
+      utils.budget.get.invalidate({ month: targetMonth }),
+      utils.history.getSummaries.invalidate(),
+      utils.income.getSummary.invalidate({ month: targetMonth }),
+    ]);
   };
 
   const updateCategoryBudgets = async (newCategoryBudgets: CategoryBudgets) => {
@@ -249,7 +243,6 @@ export function useExpenses(month: string) {
     deleteExpense,
     moveExpenseToNextMonth,
     generateRemainingInstallments,
-    updateIncome,
     updateBudget,
     updateCategoryBudgets,
     updateIncomeOverride,

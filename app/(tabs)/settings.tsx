@@ -16,7 +16,7 @@ import {
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScreenContainer } from '@/components/screen-container';
 import { useExpenses } from '@/hooks/use-expenses';
-import { CATEGORY_LABELS, CATEGORY_COLORS, Income } from '@/types/expense';
+import { CATEGORY_LABELS, CATEGORY_COLORS } from '@/types/expense';
 import { useCategories } from '@/hooks/use-categories';
 import { useAuthContext } from '@/lib/auth-context';
 import { useThemeContext } from '@/lib/theme-provider';
@@ -27,7 +27,7 @@ import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { usePurchases } from '@/hooks/use-purchases';
-import { formatBRL, fromCents, parseBRL, toCents, toMoneyInput } from '@/shared/money';
+import { formatBRL, fromCents, parseBRL, toMoneyInput } from '@/shared/money';
 
 const getCurrentMonth = () => {
   const now = new Date();
@@ -113,7 +113,8 @@ function InputRow({
 
 export default function SettingsScreen() {
   const month = getCurrentMonth();
-  const { income, budget, categoryBudgets, updateIncome, updateBudget, updateCategoryBudgets } = useExpenses(month);
+  const { budget, categoryBudgets, updateBudget, updateCategoryBudgets } = useExpenses(month);
+  const incomeSummary = trpc.income.getSummary.useQuery({ month });
   const { logout, user, applyLogin } = useAuthContext();
   const { colorScheme, setColorScheme } = useThemeContext();
   const colors = useColors();
@@ -156,18 +157,12 @@ export default function SettingsScreen() {
     }
   };
 
-  const [salary, setSalary] = useState('');
-  const [vale, setVale] = useState('');
-  const [other, setOther] = useState('');
   const [monthlyBudget, setMonthlyBudget] = useState('');
   const [catOpen, setCatOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [categoryBudgetInputs, setCategoryBudgetInputs] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    setSalary(toMoneyInput(income.salary));
-    setVale(toMoneyInput(income.vale));
-    setOther(toMoneyInput(income.other));
     setMonthlyBudget(toMoneyInput(budget));
     setCategoryBudgetInputs((prev) => {
       const updated = { ...prev };
@@ -177,19 +172,15 @@ export default function SettingsScreen() {
       });
       return updated;
     });
-  }, [income, budget, categoryBudgets, categories]);
+  }, [budget, categoryBudgets, categories]);
 
   /** Campo vazio = 0; texto inválido = null (aceita "1.500,50") */
   const readMoney = (text: string) => (text.trim() ? parseBRL(text) : 0);
-  const totalIncome = fromCents([salary, vale, other].reduce((sum, v) => sum + toCents(readMoney(v) ?? 0), 0));
 
   const handleSave = async () => {
-    const salaryNum = readMoney(salary);
-    const valeNum = readMoney(vale);
-    const otherNum = readMoney(other);
     const budgetNum = readMoney(monthlyBudget);
     const catBudgets: Record<string, number> = {};
-    let invalid = salaryNum == null || valeNum == null || otherNum == null || budgetNum == null;
+    let invalid = budgetNum == null;
     categories.forEach((cat) => {
       const num = readMoney(categoryBudgetInputs[cat.name] ?? '');
       if (num == null) invalid = true;
@@ -197,18 +188,17 @@ export default function SettingsScreen() {
       else if (num < 0) invalid = true;
     });
 
-    if (invalid || salaryNum == null || valeNum == null || otherNum == null || budgetNum == null) {
+    if (invalid || budgetNum == null) {
       Alert.alert('Erro', 'Verifique os valores. Use o formato 1.500,00.');
       return;
     }
-    if (salaryNum < 0 || valeNum < 0 || otherNum < 0 || budgetNum < 0) {
+    if (budgetNum < 0) {
       Alert.alert('Erro', 'Os valores não podem ser negativos');
       return;
     }
 
     setSaving(true);
     try {
-      await updateIncome({ salary: salaryNum, vale: valeNum, other: otherNum } as Income);
       await updateBudget(budgetNum);
       await updateCategoryBudgets(catBudgets);
       showToast('Configurações salvas!');
@@ -444,19 +434,40 @@ export default function SettingsScreen() {
         {/* ── Renda ── */}
         <SectionLabel label="Renda mensal" />
         <SettingCard>
-          <InputRow icon="payments" iconColor="#22C55E" label="Salário" value={salary} onChangeText={setSalary} />
-          <RowSeparator />
-          <InputRow icon="account-balance-wallet" iconColor="#0a7ea4" label="Vale" value={vale} onChangeText={setVale} />
-          <RowSeparator />
-          <InputRow icon="add-circle-outline" iconColor="#F59E0B" label="Outros" value={other} onChangeText={setOther} />
+          <TouchableOpacity onPress={() => router.push('/income')} activeOpacity={0.7}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16, minHeight: 56 }}>
+              <View style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: '#22C55E20', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
+                <MaterialIcons name="payments" size={17} color="#22C55E" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, color: colors.foreground }}>Salário, descontos e receitas</Text>
+                <Text style={{ fontSize: 11, color: colors.muted, marginTop: 1 }}>
+                  {incomeSummary.isError
+                    ? 'Não foi possível carregar'
+                    : incomeSummary.data
+                      ? `Líquido ${formatBRL(fromCents(incomeSummary.data.netSalaryCents))}` +
+                        (incomeSummary.data.restrictedBenefitCents > 0
+                          ? ` · benefício ${formatBRL(fromCents(incomeSummary.data.restrictedBenefitCents))}`
+                          : '')
+                      : 'Carregando...'}
+                </Text>
+              </View>
+              <MaterialIcons name="chevron-right" size={20} color={colors.muted} />
+            </View>
+          </TouchableOpacity>
 
-          {totalIncome > 0 && (
+          {!!incomeSummary.data && incomeSummary.data.totalCents > 0 && (
             <>
               <RowSeparator />
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 16 }}>
-                <Text style={{ fontSize: 13, color: colors.muted }}>Total</Text>
+                <View>
+                  <Text style={{ fontSize: 13, color: colors.muted }}>Entra nas contas este mês</Text>
+                  {incomeSummary.data.endPendingDeductionIds.length > 0 && (
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#F59E0B', marginTop: 2 }}>Consignado com término pendente</Text>
+                  )}
+                </View>
                 <Text style={{ fontSize: 18, fontWeight: '800', color: '#22C55E' }}>
-                  {formatBRL(totalIncome)}
+                  {formatBRL(fromCents(incomeSummary.data.totalCents))}
                 </Text>
               </View>
             </>
