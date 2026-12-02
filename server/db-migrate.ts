@@ -1,13 +1,37 @@
 import postgres from "postgres";
+import { pgSslOption } from "./db";
 
 /**
  * Cria todas as tabelas e tipos do schema se não existirem.
  * Seguro rodar a cada startup — usa IF NOT EXISTS em tudo.
+ *
+ * Regras: mudanças só ADITIVAS e idempotentes. Backfills de dados rodam uma
+ * única vez, registrados em app_migrations (ver runOnce).
  */
 export async function ensureSchema(databaseUrl: string): Promise<void> {
-  const sql = postgres(databaseUrl, { ssl: { rejectUnauthorized: false }, onnotice: () => {} });
+  const sql = postgres(databaseUrl, { ssl: pgSslOption(databaseUrl), onnotice: () => {} });
+
+  /** Executa um backfill de dados uma única vez por banco. */
+  const runOnce = async (name: string, fn: (tx: postgres.TransactionSql) => Promise<unknown>) => {
+    await sql.begin(async (tx) => {
+      const inserted = await tx`
+        INSERT INTO app_migrations (name) VALUES (${name})
+        ON CONFLICT (name) DO NOTHING
+        RETURNING name
+      `;
+      if (inserted.length > 0) await fn(tx);
+    });
+  };
 
   try {
+    // Registro de backfills já executados
+    await sql`
+      CREATE TABLE IF NOT EXISTS app_migrations (
+        name varchar(100) PRIMARY KEY,
+        "appliedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+
     // Enums
     await sql`
       DO $$ BEGIN
@@ -154,14 +178,6 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
     await sql`ALTER TABLE banks ADD COLUMN IF NOT EXISTS "createdAt" timestamp NOT NULL DEFAULT now()`;
     await sql`ALTER TABLE banks ADD COLUMN IF NOT EXISTS "isCredit" boolean NOT NULL DEFAULT false`;
     await sql`ALTER TABLE banks ADD COLUMN IF NOT EXISTS position integer NOT NULL DEFAULT 0`;
-    // Auto-mark banks that have ever had a credit expense
-    await sql`
-      UPDATE banks b SET "isCredit" = true
-      WHERE EXISTS (
-        SELECT 1 FROM expenses e
-        WHERE e.bank = b.name AND e."userId" = b."userId" AND e."paymentType" = 'credit'
-      )
-    `;
 
     await sql`
       CREATE UNIQUE INDEX IF NOT EXISTS banks_user_name_idx
@@ -195,6 +211,16 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
       ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "expenseType" expense_type
     `;
 
+    // Marca bancos que já tiveram despesa no crédito. Antes rodava a cada boot
+    // (e desfazia a escolha do usuário); agora roda uma única vez.
+    await runOnce("2026-12-banks-iscredit-backfill", (tx) => tx`
+      UPDATE banks b SET "isCredit" = true
+      WHERE EXISTS (
+        SELECT 1 FROM expenses e
+        WHERE e.bank = b.name AND e."userId" = b."userId" AND e."paymentType" = 'credit'
+      )
+    `);
+
     // password_reset_tokens
     await sql`
       CREATE TABLE IF NOT EXISTS password_reset_tokens (
@@ -205,6 +231,16 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
         "usedAt" timestamp,
         "createdAt" timestamp NOT NULL DEFAULT now()
       )
+    `;
+
+    // Código de reset guardado como hash (HMAC) + limite de tentativas.
+    // "code" deixa de ser obrigatório: tokens novos gravam só o hash.
+    await sql`ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS "codeHash" varchar(64)`;
+    await sql`ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE password_reset_tokens ALTER COLUMN code DROP NOT NULL`;
+    await sql`
+      CREATE INDEX IF NOT EXISTS password_reset_tokens_email_idx
+      ON password_reset_tokens (email)
     `;
 
     // user_categories table
@@ -257,6 +293,15 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
     await sql`
       ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "debtorId" integer
     `;
+
+    // Colunas antes garantidas por migration.applyMigrations (removida do app)
+    await sql`ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "incomeOverride" numeric(10,2)`;
+    await sql`ALTER TABLE uber_earnings ADD COLUMN IF NOT EXISTS "entryType" varchar(10) DEFAULT 'ganho'`;
+
+    // Saldo bancário centralizado no servidor: indica se o valor desta despesa
+    // de débito já foi descontado de banks."debitBalance" (para estornar
+    // exatamente o que foi aplicado ao editar/excluir).
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "balanceApplied" boolean NOT NULL DEFAULT false`;
 
     console.log("[db-migrate] Schema OK");
   } catch (err) {

@@ -20,3 +20,9 @@ services:
         sync: false
       - key: PLUGGY_CLIENT_SECRET
         sync: false
+      # Origens web permitidas (CORS), separadas por vírgula. Ex.: https://app.orgenyx.com
+      # Apps nativos e o painel admin (chamadas servidor-a-servidor) não precisam.
+      - key: CORS_ORIGINS
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false

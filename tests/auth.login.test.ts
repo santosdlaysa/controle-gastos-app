@@ -35,11 +35,12 @@ function createFakeDb() {
 
 vi.mock("../server/db", () => ({
   getDb: async () => (dbState.available ? createFakeDb() : null),
+  ensureOwnerRole: async <T,>(user: T) => user,
 }));
 
-const signSession = vi.fn(async () => "fake-jwt-token");
+const signSession = vi.fn(async (_payload: { openId: string }) => "fake-jwt-token");
 vi.mock("../server/_core/sdk", () => ({
-  sdk: { signSession: (...args: unknown[]) => signSession(...(args as [])) },
+  sdk: { signSession: (payload: { openId: string }) => signSession(payload) },
 }));
 
 vi.mock("../server/_core/mailer", () => ({
@@ -56,7 +57,8 @@ type Handler = (req: any, res: any) => Promise<void>;
 function getLoginHandler(): Handler {
   const routes = new Map<string, Handler>();
   const fakeApp = {
-    post: (path: string, handler: Handler) => routes.set(path, handler),
+    // O último handler é a rota; os anteriores são middlewares (rate limit)
+    post: (path: string, ...handlers: Handler[]) => routes.set(path, handlers[handlers.length - 1]),
   };
   registerLocalAuthRoutes(fakeApp as any);
   const handler = routes.get("/api/auth/login");
@@ -135,6 +137,7 @@ describe("POST /api/auth/login", () => {
       email: storedUser.email,
       name: "Fulano",
       loginMethod: "email",
+      role: "user",
     });
     expect(res.body.user).not.toHaveProperty("passwordHash");
 

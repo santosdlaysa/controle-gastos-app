@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
-import { createConnectToken, getAccounts, getTransactions } from "./pluggy";
+import { toDecimal } from "../shared/money";
+import { TRPCError } from "@trpc/server";
+import { createConnectToken, getAccounts, getItemOwner, getTransactions } from "./pluggy";
 import { bulkCreateExpenses } from "./expense-db";
 import type { PluggySyncedExpense } from "../types/pluggy";
 
@@ -54,11 +56,26 @@ function mapPluggyCategory(pluggyCategory: string | null): ExpenseCategory {
   return "outro";
 }
 
+/**
+ * Garante que o item Pluggy pertence ao usuário logado. A posse é o
+ * clientUserId gravado no item quando o connect token foi criado por este
+ * servidor. Limite: itens criados antes dessa marcação (sem clientUserId) são
+ * recusados, pois não há como provar a quem pertencem; o usuário precisa
+ * reconectar o banco.
+ */
+async function assertItemOwnership(itemId: string, userId: number) {
+  const owner = await getItemOwner(itemId);
+  if (owner !== String(userId)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Conexão bancária não pertence a este usuário" });
+  }
+}
+
 export const pluggyRouter = router({
   createConnectToken: protectedProcedure
     .input(z.object({ itemId: z.string().optional() }))
-    .mutation(async ({ input }) => {
-      const accessToken = await createConnectToken(input.itemId);
+    .mutation(async ({ ctx, input }) => {
+      if (input.itemId) await assertItemOwnership(input.itemId, ctx.user.id);
+      const accessToken = await createConnectToken(String(ctx.user.id), input.itemId);
       return { accessToken };
     }),
 
@@ -70,7 +87,8 @@ export const pluggyRouter = router({
         to: z.string(),
       }),
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await assertItemOwnership(input.itemId, ctx.user.id);
       const accounts = await getAccounts(input.itemId);
       const allExpenses: PluggySyncedExpense[] = [];
 
@@ -103,6 +121,7 @@ export const pluggyRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      await assertItemOwnership(input.itemId, ctx.user.id);
       const accounts = await getAccounts(input.itemId);
       const toInsert: Parameters<typeof bulkCreateExpenses>[0] = [];
 
@@ -120,7 +139,7 @@ export const pluggyRouter = router({
             clientId: `pluggy_${t.id}`,
             name: t.merchant?.name || t.description,
             category,
-            value: Math.abs(t.amount).toFixed(2),
+            value: toDecimal(Math.abs(t.amount)),
             date: t.date,
             month,
             quantity: null,

@@ -31,9 +31,13 @@ export async function getPluggyApiKey(): Promise<string> {
 }
 
 // --- CONNECT TOKEN ---
-export async function createConnectToken(itemId?: string): Promise<string> {
+/**
+ * `clientUserId` grava o id do usuário do app no item criado pelo Pluggy
+ * Connect; é o que permite verificar a posse do item depois (getItemOwner).
+ */
+export async function createConnectToken(clientUserId: string, itemId?: string): Promise<string> {
   const apiKey = await getPluggyApiKey();
-  const body: Record<string, unknown> = {};
+  const body: Record<string, unknown> = { options: { clientUserId } };
   if (itemId) body.itemId = itemId;
 
   const res = await fetch(`${PLUGGY_BASE_URL}/connect_token`, {
@@ -70,11 +74,23 @@ interface PluggyTransactionRaw {
   merchant?: { name: string } | null;
 }
 
+// --- ITEM ---
+/** clientUserId do item (definido no connect token), ou null se o item não tiver dono registrado. */
+export async function getItemOwner(itemId: string): Promise<string | null> {
+  const apiKey = await getPluggyApiKey();
+  const res = await fetch(`${PLUGGY_BASE_URL}/items/${encodeURIComponent(itemId)}`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!res.ok) throw new Error(`Pluggy item failed: ${res.status}`);
+  const data = await res.json();
+  return typeof data.clientUserId === 'string' && data.clientUserId ? data.clientUserId : null;
+}
+
 // --- ACCOUNTS ---
 export async function getAccounts(itemId: string): Promise<PluggyAccountRaw[]> {
   const apiKey = await getPluggyApiKey();
   const res = await fetch(
-    `${PLUGGY_BASE_URL}/accounts?itemId=${itemId}`,
+    `${PLUGGY_BASE_URL}/accounts?itemId=${encodeURIComponent(itemId)}`,
     { headers: { Authorization: `Bearer ${apiKey}` } }
   );
   if (!res.ok) throw new Error(`Pluggy accounts failed: ${res.status}`);
@@ -94,7 +110,7 @@ export async function getTransactions(
   let totalPages = 1;
 
   do {
-    const url = `${PLUGGY_BASE_URL}/transactions?accountId=${accountId}&from=${from}&to=${to}&page=${page}&pageSize=500`;
+    const url = `${PLUGGY_BASE_URL}/transactions?accountId=${encodeURIComponent(accountId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&page=${page}&pageSize=500`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${apiKey}` },
     });

@@ -2,7 +2,18 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { router, protectedProcedure } from "./_core/trpc";
 import { upsertUser, getDb } from "./db";
-import { users, expenses, incomes, budgets, categoryBudgets, uberEarnings } from "../drizzle/schema";
+import {
+  users,
+  expenses,
+  incomes,
+  budgets,
+  categoryBudgets,
+  uberEarnings,
+  banks,
+  debtors,
+  userCategories,
+  passwordResetTokens,
+} from "../drizzle/schema";
 import { COOKIE_NAME } from "../shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 
@@ -21,13 +32,22 @@ export const profileRouter = router({
 
       const userId = ctx.user.id;
 
-      // Delete all user data in dependency order
-      await db.delete(expenses).where(eq(expenses.userId, userId));
-      await db.delete(incomes).where(eq(incomes.userId, userId));
-      await db.delete(budgets).where(eq(budgets.userId, userId));
-      await db.delete(categoryBudgets).where(eq(categoryBudgets.userId, userId));
-      await db.delete(uberEarnings).where(eq(uberEarnings.userId, userId));
-      await db.delete(users).where(eq(users.id, userId));
+      // Apaga TODOS os dados do usuário de uma vez (exigência das lojas).
+      // Ao criar uma tabela nova com "userId", inclua-a aqui.
+      await db.transaction(async (tx) => {
+        await tx.delete(expenses).where(eq(expenses.userId, userId));
+        await tx.delete(incomes).where(eq(incomes.userId, userId));
+        await tx.delete(budgets).where(eq(budgets.userId, userId));
+        await tx.delete(categoryBudgets).where(eq(categoryBudgets.userId, userId));
+        await tx.delete(uberEarnings).where(eq(uberEarnings.userId, userId));
+        await tx.delete(banks).where(eq(banks.userId, userId));
+        await tx.delete(debtors).where(eq(debtors.userId, userId));
+        await tx.delete(userCategories).where(eq(userCategories.userId, userId));
+        if (ctx.user.email) {
+          await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.email, ctx.user.email));
+        }
+        await tx.delete(users).where(eq(users.id, userId));
+      });
 
       // Clear session cookie
       const cookieOptions = getSessionCookieOptions(ctx.req);

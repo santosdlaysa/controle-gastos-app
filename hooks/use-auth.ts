@@ -50,6 +50,7 @@ export function useAuth(options?: UseAuthOptions) {
           name: apiUser.name,
           email: apiUser.email,
           loginMethod: apiUser.loginMethod,
+          role: apiUser.role ?? "user",
           lastSignedIn: new Date(apiUser.lastSignedIn),
         };
         setUser(userInfo);
@@ -87,6 +88,7 @@ export function useAuth(options?: UseAuthOptions) {
     name: string | null;
     email: string | null;
     loginMethod: string | null;
+    role?: "user" | "admin";
     lastSignedIn: string | Date;
   }) => {
     const userInfo: Auth.User = {
@@ -95,6 +97,7 @@ export function useAuth(options?: UseAuthOptions) {
       name: userData.name,
       email: userData.email,
       loginMethod: userData.loginMethod,
+      role: userData.role ?? "user",
       lastSignedIn: new Date(userData.lastSignedIn),
     };
     setUser(userInfo);

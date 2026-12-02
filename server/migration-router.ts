@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
 import { bulkCreateExpenses, upsertIncome, upsertBudget, upsertCategoryBudgets, countExpenses } from "./expense-db";
-import { runRawSql } from "./db";
+import { toDecimal } from "../shared/money";
+
 const categoryEnum = z.string().min(1).max(100);
 
 const expenseSchema = z.object({
@@ -23,33 +24,6 @@ const monthlyDataSchema = z.object({
 });
 
 export const migrationRouter = router({
-  applyMigrations: protectedProcedure.mutation(async () => {
-    const run = async (sql: string) => {
-      try { await runRawSql(sql); } catch { /* IF NOT EXISTS garante idempotência */ }
-    };
-
-    await run(`ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "incomeOverride" numeric(10,2)`);
-
-    await run(`
-      CREATE TABLE IF NOT EXISTS uber_earnings (
-        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        "userId" integer NOT NULL,
-        description varchar(255) NOT NULL,
-        category varchar(50) NOT NULL,
-        "entryType" varchar(10) DEFAULT 'ganho',
-        value numeric(10,2) NOT NULL,
-        date varchar(30) NOT NULL,
-        month varchar(7) NOT NULL,
-        "createdAt" timestamp DEFAULT now() NOT NULL,
-        "updatedAt" timestamp DEFAULT now() NOT NULL
-      )
-    `);
-
-    await run(`ALTER TABLE uber_earnings ADD COLUMN IF NOT EXISTS "entryType" varchar(10) DEFAULT 'ganho'`);
-
-    return { success: true };
-  }),
-
   status: protectedProcedure.query(async ({ ctx }) => {
     const expenseCount = await countExpenses(ctx.user.id);
     return {
@@ -78,9 +52,9 @@ export const migrationRouter = router({
       // Import income
       if (input.income) {
         await upsertIncome(userId, {
-          salary: input.income.salary.toFixed(2),
-          vale: input.income.vale.toFixed(2),
-          other: input.income.other.toFixed(2),
+          salary: toDecimal(input.income.salary),
+          vale: toDecimal(input.income.vale),
+          other: toDecimal(input.income.other),
         });
       }
 
@@ -91,7 +65,7 @@ export const migrationRouter = router({
       for (const monthData of monthEntries) {
         // Import budget
         if (monthData.budget != null && monthData.budget > 0) {
-          await upsertBudget(userId, monthData.month, monthData.budget.toFixed(2));
+          await upsertBudget(userId, monthData.month, toDecimal(monthData.budget));
         }
 
         // Import category budgets
@@ -100,7 +74,7 @@ export const migrationRouter = router({
             .filter(([, amount]) => amount > 0)
             .map(([category, amount]) => ({
               category: category as z.infer<typeof categoryEnum>,
-              amount: amount.toFixed(2),
+              amount: toDecimal(amount),
             }));
           if (catItems.length > 0) {
             await upsertCategoryBudgets(userId, monthData.month, catItems);
@@ -115,7 +89,7 @@ export const migrationRouter = router({
               clientId: e.id,
               name: e.name,
               category: e.category,
-              value: e.value.toFixed(2),
+              value: toDecimal(e.value),
               date: e.date,
               month: e.month,
               quantity: e.quantity ?? null,

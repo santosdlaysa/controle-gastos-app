@@ -181,10 +181,7 @@ class SDKServer {
   async verifySession(
     cookieValue: string | undefined | null,
   ): Promise<{ openId: string; appId: string; name: string } | null> {
-    if (!cookieValue) {
-      console.warn("[Auth] Missing session cookie");
-      return null;
-    }
+    if (!cookieValue) return null;
 
     try {
       const secretKey = this.getSessionSecret();
@@ -193,18 +190,14 @@ class SDKServer {
       });
       const { openId, appId, name } = payload as Record<string, unknown>;
 
-      if (!isNonEmptyString(openId) || !isNonEmptyString(appId)) {
-        console.warn("[Auth] Session payload missing required fields");
-        return null;
-      }
+      if (!isNonEmptyString(openId) || !isNonEmptyString(appId)) return null;
 
       return {
         openId,
         appId,
         name: isNonEmptyString(name) ? name : "",
       };
-    } catch (error) {
-      console.warn("[Auth] Session verification failed", String(error));
+    } catch {
       return null;
     }
   }
@@ -241,20 +234,15 @@ class SDKServer {
 
     const cookies = this.parseCookies(req.headers.cookie);
     const sessionCookie = token || cookies.get(COOKIE_NAME);
-    console.log("[Auth] authenticateRequest: hasBearerToken=", !!token, "hasCookie=", !!cookies.get(COOKIE_NAME));
-
     const session = await this.verifySession(sessionCookie);
 
     if (!session) {
-      console.error("[Auth] authenticateRequest: verifySession returned null — JWT secret mismatch or invalid token");
       throw ForbiddenError("Invalid session cookie");
     }
 
-    console.log("[Auth] authenticateRequest: session verified, openId=", session.openId);
     const sessionUserId = session.openId;
     const signedInAt = new Date();
     let user = await db.getUserByOpenId(sessionUserId);
-    console.log("[Auth] authenticateRequest: getUserByOpenId result=", user ? `found (id=${user.id})` : "NOT FOUND");
 
     // If user not in DB, sync from OAuth server automatically
     if (!user) {
@@ -268,14 +256,12 @@ class SDKServer {
           lastSignedIn: signedInAt,
         });
         user = await db.getUserByOpenId(userInfo.openId);
-      } catch (error) {
-        console.error("[Auth] Failed to sync user from OAuth:", error);
+      } catch {
         throw ForbiddenError("Failed to sync user info");
       }
     }
 
     if (!user) {
-      console.error("[Auth] authenticateRequest: user still not found after sync attempt");
       throw ForbiddenError("User not found");
     }
 
@@ -287,7 +273,7 @@ class SDKServer {
       });
     }
 
-    return user;
+    return db.ensureOwnerRole(user);
   }
 }
 

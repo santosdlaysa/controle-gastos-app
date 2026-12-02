@@ -1,7 +1,9 @@
+import { TRPCError } from "@trpc/server";
 import { eq, and, asc, sql } from "drizzle-orm";
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
 import { debtors } from "../drizzle/schema";
+import { toDecimal } from "../shared/money";
 import { getDb } from "./db";
 
 export const debtorRouter = router({
@@ -34,7 +36,7 @@ export const debtorRouter = router({
         .values({
           userId: ctx.user.id,
           name: input.name,
-          totalOwed: input.totalOwed.toFixed(2),
+          totalOwed: toDecimal(input.totalOwed),
         })
         .returning();
       return rows[0];
@@ -50,28 +52,24 @@ export const debtorRouter = router({
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db) throw new Error("DB unavailable");
-      const set: Record<string, any> = { updatedAt: sql`now()` };
-      if (input.name !== undefined) set.name = input.name;
-      if (input.mode !== "rename") {
-        const rows = await db
-          .select({ id: debtors.id, totalOwed: debtors.totalOwed })
-          .from(debtors)
-          .where(and(eq(debtors.id, input.id), eq(debtors.userId, ctx.user.id)))
-          .limit(1);
-        if (rows.length === 0) throw new Error("Devedor não encontrado");
-        const current = parseFloat(String(rows[0].totalOwed));
-        const amount = input.amount ?? 0;
-        let newTotal: number;
-        if (input.mode === "add") {
-          newTotal = current + amount;
-        } else if (input.mode === "subtract") {
-          newTotal = Math.max(0, current - amount);
-        } else {
-          newTotal = amount;
-        }
-        set.totalOwed = newTotal.toFixed(2);
-      }
-      await db.update(debtors).set(set).where(and(eq(debtors.id, input.id), eq(debtors.userId, ctx.user.id)));
+      // UPDATE único e atômico: o novo total é calculado pelo próprio
+      // Postgres (numeric exato), sem ler-modificar-gravar no servidor.
+      const amount = toDecimal(input.amount ?? 0);
+      const totalOwed =
+        input.mode === "add" ? sql`${debtors.totalOwed} + ${amount}::numeric`
+        : input.mode === "subtract" ? sql`GREATEST(0, ${debtors.totalOwed} - ${amount}::numeric)`
+        : input.mode === "set" ? amount
+        : undefined;
+      const rows = await db
+        .update(debtors)
+        .set({
+          updatedAt: sql`now()`,
+          ...(input.name !== undefined && { name: input.name }),
+          ...(totalOwed !== undefined && { totalOwed }),
+        })
+        .where(and(eq(debtors.id, input.id), eq(debtors.userId, ctx.user.id)))
+        .returning({ id: debtors.id });
+      if (rows.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: "Devedor não encontrado" });
       return { ok: true };
     }),
 

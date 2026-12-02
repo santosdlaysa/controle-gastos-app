@@ -23,12 +23,9 @@ export function useMigration() {
     enabled: false, // only fetch on demand
   });
   const { mutateAsync: importAll } = trpc.migration.importAll.useMutation();
-  const { mutateAsync: applyMigrations } = trpc.migration.applyMigrations.useMutation();
 
   const refetchStatusRef = useRef(refetchStatus);
-  const applyMigrationsRef = useRef(applyMigrations);
   refetchStatusRef.current = refetchStatus;
-  applyMigrationsRef.current = applyMigrations;
 
   const checkAndMigrate = useCallback(async () => {
     setState("checking");
@@ -42,9 +39,7 @@ export function useMigration() {
         return;
       }
 
-      // Apply any pending schema migrations on the server
-      await applyMigrationsRef.current();
-
+      // O schema do servidor é aplicado no boot (server/db-migrate.ts)
       // Check if there's local data to migrate
       const localDataRaw = await AsyncStorage.getItem(STORAGE_KEY);
       if (!localDataRaw) {

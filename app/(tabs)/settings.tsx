@@ -27,6 +27,7 @@ import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { usePurchases } from '@/hooks/use-purchases';
+import { formatBRL, fromCents, parseBRL, toCents, toMoneyInput } from '@/shared/money';
 
 const getCurrentMonth = () => {
   const now = new Date();
@@ -164,28 +165,42 @@ export default function SettingsScreen() {
   const [categoryBudgetInputs, setCategoryBudgetInputs] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    setSalary(income.salary > 0 ? income.salary.toString() : '');
-    setVale(income.vale > 0 ? income.vale.toString() : '');
-    setOther(income.other > 0 ? income.other.toString() : '');
-    setMonthlyBudget(budget > 0 ? budget.toString() : '');
+    setSalary(toMoneyInput(income.salary));
+    setVale(toMoneyInput(income.vale));
+    setOther(toMoneyInput(income.other));
+    setMonthlyBudget(toMoneyInput(budget));
     setCategoryBudgetInputs((prev) => {
       const updated = { ...prev };
       categories.forEach((cat) => {
         const value = categoryBudgets?.[cat.name];
-        updated[cat.name] = value != null && value > 0 ? value.toString() : '';
+        updated[cat.name] = toMoneyInput(value);
       });
       return updated;
     });
   }, [income, budget, categoryBudgets, categories]);
 
-  const totalIncome = (parseFloat(salary) || 0) + (parseFloat(vale) || 0) + (parseFloat(other) || 0);
+  /** Campo vazio = 0; texto inválido = null (aceita "1.500,50") */
+  const readMoney = (text: string) => (text.trim() ? parseBRL(text) : 0);
+  const totalIncome = fromCents([salary, vale, other].reduce((sum, v) => sum + toCents(readMoney(v) ?? 0), 0));
 
   const handleSave = async () => {
-    const salaryNum = parseFloat(salary) || 0;
-    const valeNum = parseFloat(vale) || 0;
-    const otherNum = parseFloat(other) || 0;
-    const budgetNum = parseFloat(monthlyBudget) || 0;
+    const salaryNum = readMoney(salary);
+    const valeNum = readMoney(vale);
+    const otherNum = readMoney(other);
+    const budgetNum = readMoney(monthlyBudget);
+    const catBudgets: Record<string, number> = {};
+    let invalid = salaryNum == null || valeNum == null || otherNum == null || budgetNum == null;
+    categories.forEach((cat) => {
+      const num = readMoney(categoryBudgetInputs[cat.name] ?? '');
+      if (num == null) invalid = true;
+      else if (num > 0) catBudgets[cat.name] = num;
+      else if (num < 0) invalid = true;
+    });
 
+    if (invalid || salaryNum == null || valeNum == null || otherNum == null || budgetNum == null) {
+      Alert.alert('Erro', 'Verifique os valores. Use o formato 1.500,00.');
+      return;
+    }
     if (salaryNum < 0 || valeNum < 0 || otherNum < 0 || budgetNum < 0) {
       Alert.alert('Erro', 'Os valores não podem ser negativos');
       return;
@@ -195,13 +210,10 @@ export default function SettingsScreen() {
     try {
       await updateIncome({ salary: salaryNum, vale: valeNum, other: otherNum } as Income);
       await updateBudget(budgetNum);
-      const catBudgets: Record<string, number> = {};
-      categories.forEach((cat) => {
-        const num = parseFloat(categoryBudgetInputs[cat.name] ?? '');
-        if (!isNaN(num) && num > 0) catBudgets[cat.name] = num;
-      });
       await updateCategoryBudgets(catBudgets);
       showToast('Configurações salvas!');
+    } catch {
+      showToast('Não foi possível salvar. Tente novamente.', 'error');
     } finally {
       setSaving(false);
     }
@@ -245,8 +257,10 @@ export default function SettingsScreen() {
   const [sqlResult, setSqlResult] = useState<{ rows: unknown[]; error: string | null } | null>(null);
   const [sqlRunning, setSqlRunning] = useState(false);
 
-  const tablesQuery = trpc.admin.getTables.useQuery(undefined, { enabled: dbPanelOpen });
-  const tableDataQuery = trpc.admin.getTableData.useQuery({ table: selectedTable! }, { enabled: !!selectedTable });
+  // Painel só para admin (papel vindo do servidor); o servidor também exige admin
+  const isAdmin = user?.role === 'admin';
+  const tablesQuery = trpc.admin.getTables.useQuery(undefined, { enabled: isAdmin && dbPanelOpen });
+  const tableDataQuery = trpc.admin.getTableData.useQuery({ table: selectedTable! }, { enabled: isAdmin && !!selectedTable });
   const execSQLMut = trpc.admin.executeSQL.useMutation();
 
   const handleExecSQL = async () => {
@@ -256,6 +270,8 @@ export default function SettingsScreen() {
     try {
       const result = await execSQLMut.mutateAsync({ query: sqlQuery });
       setSqlResult(result);
+    } catch (err) {
+      setSqlResult({ rows: [], error: err instanceof Error ? err.message : 'Erro ao executar' });
     } finally {
       setSqlRunning(false);
     }
@@ -440,7 +456,7 @@ export default function SettingsScreen() {
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 16 }}>
                 <Text style={{ fontSize: 13, color: colors.muted }}>Total</Text>
                 <Text style={{ fontSize: 18, fontWeight: '800', color: '#22C55E' }}>
-                  R$ {totalIncome.toFixed(2)}
+                  {formatBRL(totalIncome)}
                 </Text>
               </View>
             </>
@@ -533,7 +549,7 @@ export default function SettingsScreen() {
         </SettingCard>
 
         {/* ── DB Panel ── */}
-        {user?.email === 'santosdlaysa@gmail.com' && (
+        {isAdmin && (
         <>
         <SectionLabel label="Administração" />
         <SettingCard>
@@ -818,7 +834,14 @@ export default function SettingsScreen() {
                         onPress={() => {
                           Alert.alert('Excluir categoria', `Excluir "${cat.label}"? As despesas existentes mantêm a categoria.`, [
                             { text: 'Cancelar', style: 'cancel' },
-                            { text: 'Excluir', style: 'destructive', onPress: () => { deleteCategory(cat.id); showToast('Categoria removida', 'info'); } },
+                            { text: 'Excluir', style: 'destructive', onPress: async () => {
+                              try {
+                                await deleteCategory(cat.id);
+                                showToast('Categoria removida', 'info');
+                              } catch {
+                                showToast('Não foi possível remover a categoria.', 'error');
+                              }
+                            } },
                           ]);
                         }}
                         hitSlop={8}

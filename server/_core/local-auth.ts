@@ -1,13 +1,24 @@
-import { randomBytes, scrypt, timingSafeEqual } from "crypto";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual } from "crypto";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import type { Express, Request, Response } from "express";
 import { users, passwordResetTokens } from "../../drizzle/schema";
 import { COOKIE_NAME, ONE_YEAR_MS } from "../../shared/const";
-import { getDb } from "../db";
+import { ensureOwnerRole, getDb } from "../db";
 import { getSessionCookieOptions } from "./cookies";
 import { ENV } from "./env";
 import { sdk } from "./sdk";
 import { sendPasswordResetEmail } from "./mailer";
+import { rateLimit } from "./rate-limit";
+
+const FIFTEEN_MIN_MS = 15 * 60 * 1000;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+/** Tentativas erradas permitidas por código de reset antes de invalidá-lo */
+export const MAX_RESET_ATTEMPTS = 5;
+
+const loginLimiter = rateLimit({ name: "login", windowMs: FIFTEEN_MIN_MS, maxPerIp: 30, maxPerEmail: 10 });
+const registerLimiter = rateLimit({ name: "register", windowMs: ONE_HOUR_MS, maxPerIp: 10, maxPerEmail: 5 });
+const forgotLimiter = rateLimit({ name: "forgot", windowMs: ONE_HOUR_MS, maxPerIp: 10, maxPerEmail: 5 });
+const resetLimiter = rateLimit({ name: "reset", windowMs: FIFTEEN_MIN_MS, maxPerIp: 20, maxPerEmail: 10 });
 
 // ─── Password utilities ───────────────────────────────────────────────────────
 
@@ -38,6 +49,25 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   });
 }
 
+// ─── Reset code utilities ─────────────────────────────────────────────────────
+
+/**
+ * Hash do código de reset. HMAC com o segredo do servidor: um vazamento do
+ * banco não permite testar offline os 10^6 códigos possíveis.
+ */
+export function hashResetCode(email: string, code: string): string {
+  const payload = `${email}:${code}`;
+  return ENV.cookieSecret
+    ? createHmac("sha256", ENV.cookieSecret).update(payload).digest("hex")
+    : createHash("sha256").update(payload).digest("hex");
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const ba = Buffer.from(a, "hex");
+  const bb = Buffer.from(b, "hex");
+  return ba.length > 0 && ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
 // ─── Response builder ─────────────────────────────────────────────────────────
 
 function buildUserResponse(user: {
@@ -46,6 +76,7 @@ function buildUserResponse(user: {
   name?: string | null;
   email?: string | null;
   loginMethod?: string | null;
+  role?: "user" | "admin" | null;
   lastSignedIn?: Date | null;
 }) {
   return {
@@ -54,6 +85,7 @@ function buildUserResponse(user: {
     name: user.name ?? null,
     email: user.email ?? null,
     loginMethod: user.loginMethod ?? null,
+    role: user.role ?? "user",
     lastSignedIn: (user.lastSignedIn ?? new Date()).toISOString(),
   };
 }
@@ -62,7 +94,7 @@ function buildUserResponse(user: {
 
 export function registerLocalAuthRoutes(app: Express) {
   // POST /api/auth/register
-  app.post("/api/auth/register", async (req: Request, res: Response) => {
+  app.post("/api/auth/register", registerLimiter, async (req: Request, res: Response) => {
     const { email, password } = req.body ?? {};
 
     if (!email || !password) {
@@ -109,11 +141,12 @@ export function registerLocalAuthRoutes(app: Express) {
         lastSignedIn: new Date(),
       });
 
-      const [user] = await db
+      const [created] = await db
         .select()
         .from(users)
         .where(eq(users.openId, openId))
         .limit(1);
+      const user = await ensureOwnerRole(created);
 
       const token = await sdk.signSession(
         { openId, appId: ENV.appId || "local", name: user.name ?? "" },
@@ -131,7 +164,7 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // POST /api/auth/forgot-password
-  app.post("/api/auth/forgot-password", async (req: Request, res: Response) => {
+  app.post("/api/auth/forgot-password", forgotLimiter, async (req: Request, res: Response) => {
     const { email } = req.body ?? {};
     if (!email || typeof email !== "string") {
       res.status(400).json({ error: "Email é obrigatório." });
@@ -149,10 +182,20 @@ export function registerLocalAuthRoutes(app: Express) {
         .where(eq(users.email, normalizedEmail)).limit(1);
 
       if (user) {
-        const code = String(Math.floor(100000 + Math.random() * 900000));
-        const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 min
+        const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+        const now = new Date();
 
-        await db.insert(passwordResetTokens).values({ email: normalizedEmail, code, expiresAt });
+        await db.transaction(async (tx) => {
+          // Um código novo invalida os anteriores
+          await tx.update(passwordResetTokens)
+            .set({ usedAt: now })
+            .where(and(eq(passwordResetTokens.email, normalizedEmail), isNull(passwordResetTokens.usedAt)));
+          await tx.insert(passwordResetTokens).values({
+            email: normalizedEmail,
+            codeHash: hashResetCode(normalizedEmail, code),
+            expiresAt: new Date(now.getTime() + FIFTEEN_MIN_MS),
+          });
+        });
         await sendPasswordResetEmail(normalizedEmail, code);
       }
 
@@ -165,10 +208,10 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // POST /api/auth/reset-password
-  app.post("/api/auth/reset-password", async (req: Request, res: Response) => {
+  app.post("/api/auth/reset-password", resetLimiter, async (req: Request, res: Response) => {
     const { email, code, newPassword } = req.body ?? {};
 
-    if (!email || !code || !newPassword) {
+    if (!email || !code || !newPassword || typeof email !== "string") {
       res.status(400).json({ error: "Email, código e nova senha são obrigatórios." });
       return;
     }
@@ -180,36 +223,62 @@ export function registerLocalAuthRoutes(app: Express) {
     const db = await getDb();
     if (!db) { res.status(500).json({ error: "Banco de dados não disponível." }); return; }
 
+    const rejectCode = () => res.status(400).json({ error: "Código inválido ou expirado." });
+
     try {
       const normalizedEmail = email.toLowerCase().trim();
+      const submitted = String(code).trim();
       const now = new Date();
 
+      // Só o código mais recente e ainda válido é aceito
       const [tokenRow] = await db.select().from(passwordResetTokens)
         .where(and(
           eq(passwordResetTokens.email, normalizedEmail),
-          eq(passwordResetTokens.code, String(code)),
           gt(passwordResetTokens.expiresAt, now),
           isNull(passwordResetTokens.usedAt),
         ))
-        .orderBy(passwordResetTokens.createdAt)
+        .orderBy(desc(passwordResetTokens.createdAt), desc(passwordResetTokens.id))
         .limit(1);
 
-      if (!tokenRow) {
-        res.status(400).json({ error: "Código inválido ou expirado." });
+      if (!tokenRow || tokenRow.attempts >= MAX_RESET_ATTEMPTS) {
+        rejectCode();
         return;
       }
 
-      // Marca token como usado
-      await db.update(passwordResetTokens)
-        .set({ usedAt: now })
-        .where(eq(passwordResetTokens.id, tokenRow.id));
+      const matches = tokenRow.codeHash
+        ? safeEqualHex(tokenRow.codeHash, hashResetCode(normalizedEmail, submitted))
+        : tokenRow.code === submitted; // tokens antigos, gravados em texto puro
 
-      // Atualiza a senha
+      if (!matches) {
+        // Conta o erro de forma atômica e invalida o código ao atingir o limite
+        await db.update(passwordResetTokens)
+          .set({
+            attempts: sql`${passwordResetTokens.attempts} + 1`,
+            usedAt: sql`CASE WHEN ${passwordResetTokens.attempts} + 1 >= ${MAX_RESET_ATTEMPTS} THEN now() ELSE ${passwordResetTokens.usedAt} END`,
+          })
+          .where(eq(passwordResetTokens.id, tokenRow.id));
+        rejectCode();
+        return;
+      }
+
       const passwordHash = await hashPassword(newPassword);
-      await db.update(users)
-        .set({ passwordHash, updatedAt: now })
-        .where(eq(users.email, normalizedEmail));
+      const consumed = await db.transaction(async (tx) => {
+        // Marca como usado só se ainda não foi (evita uso duplo concorrente)
+        const marked = await tx.update(passwordResetTokens)
+          .set({ usedAt: now })
+          .where(and(eq(passwordResetTokens.id, tokenRow.id), isNull(passwordResetTokens.usedAt)))
+          .returning({ id: passwordResetTokens.id });
+        if (marked.length === 0) return false;
+        await tx.update(users)
+          .set({ passwordHash, updatedAt: now })
+          .where(eq(users.email, normalizedEmail));
+        return true;
+      });
 
+      if (!consumed) {
+        rejectCode();
+        return;
+      }
       res.json({ success: true });
     } catch (error) {
       console.error("[LocalAuth] Reset password failed:", error);
@@ -218,7 +287,7 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // POST /api/auth/login
-  app.post("/api/auth/login", async (req: Request, res: Response) => {
+  app.post("/api/auth/login", loginLimiter, async (req: Request, res: Response) => {
     const { email, password } = req.body ?? {};
 
     if (!email || !password) {
@@ -233,24 +302,25 @@ export function registerLocalAuthRoutes(app: Express) {
     }
 
     try {
-      const normalizedEmail = email.toLowerCase().trim();
+      const normalizedEmail = String(email).toLowerCase().trim();
 
-      const [user] = await db
+      const [found] = await db
         .select()
         .from(users)
         .where(eq(users.email, normalizedEmail))
         .limit(1);
 
-      if (!user || !user.passwordHash) {
+      if (!found || !found.passwordHash) {
         res.status(401).json({ error: "Email ou senha incorretos." });
         return;
       }
 
-      const valid = await verifyPassword(password, user.passwordHash);
+      const valid = await verifyPassword(String(password), found.passwordHash);
       if (!valid) {
         res.status(401).json({ error: "Email ou senha incorretos." });
         return;
       }
+      const user = await ensureOwnerRole(found);
 
       await db
         .update(users)

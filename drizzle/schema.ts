@@ -1,4 +1,4 @@
-import { boolean, integer, numeric, pgEnum, pgTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { boolean, index, integer, numeric, pgEnum, pgTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 
 // ─── Banks ────────────────────────────────────────────────────────────────────
 
@@ -111,6 +111,8 @@ export const expenses = pgTable(
     paymentType: expensePaymentTypeEnum("paymentType"),
     expenseType: expenseTypeEnum("expenseType"),
     debtorId: integer("debtorId"),
+    /** true quando o valor já foi descontado de banks.debitBalance (ver server/bank-balance.ts) */
+    balanceApplied: boolean("balanceApplied").default(false).notNull(),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
   },
@@ -208,11 +210,26 @@ export type InsertDebtor = typeof debtors.$inferInsert;
 
 // ─── password_reset_tokens ─────────────────────────────────────────────────────
 
-export const passwordResetTokens = pgTable("password_reset_tokens", {
-  id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
-  email: varchar("email", { length: 320 }).notNull(),
-  code: varchar("code", { length: 6 }).notNull(),
-  expiresAt: timestamp("expiresAt").notNull(),
-  usedAt: timestamp("usedAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
+export const passwordResetTokens = pgTable(
+  "password_reset_tokens",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    email: varchar("email", { length: 320 }).notNull(),
+    /** Legado: código em texto puro (tokens antigos). Tokens novos usam codeHash. */
+    code: varchar("code", { length: 6 }),
+    codeHash: varchar("codeHash", { length: 64 }),
+    attempts: integer("attempts").default(0).notNull(),
+    expiresAt: timestamp("expiresAt").notNull(),
+    usedAt: timestamp("usedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  (t) => [index("password_reset_tokens_email_idx").on(t.email)],
+);
+
+// ─── app_migrations ────────────────────────────────────────────────────────────
+
+/** Backfills de dados já executados por server/db-migrate.ts (runOnce). */
+export const appMigrations = pgTable("app_migrations", {
+  name: varchar("name", { length: 100 }).primaryKey(),
+  appliedAt: timestamp("appliedAt").defaultNow().notNull(),
 });
