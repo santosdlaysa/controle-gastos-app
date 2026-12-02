@@ -284,6 +284,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS revenue_receipts_rev_comp_idx ON revenue_recei
 
 Configurações → "Renda mensal" vira tela `app/income.tsx`: salário (líquido/bruto), dia, conta; vale (rótulo "Benefício (não entra no saldo)"); descontos em folha (lista + modal); receitas (abas Recorrentes / Extras). Campos com `parseBRL`.
 
+### 2.4 Como foi implementado (Fase 2, entregue)
+
+Arquivos: `shared/competence.ts` (0.2), `server/finance/{types,income,loader,ownership}.ts`, `server/income-router.ts`, `hooks/use-income.ts`, `app/income.tsx`. Ajustes em relação ao desenho acima (motivo na seção 13):
+
+- **`appliedBankId`** (coluna nova em `revenues` e `revenue_receipts`): conta em que o recebimento foi somado ao saldo; `NULL` = não aplicado. O estorno (`unmarkReceived`, `deleteRevenue`) usa essa coluna, não o `bankId` atual da receita. Na API aparece como `balanceApplied: boolean`.
+- **Situação do desconto:** `paused` fica fora de todas as competências; `active` e `ended` valem pelo intervalo `[startMonth, endMonth]`. Encerrar sem data grava `endMonth = mês anterior` (ou `startMonth`, se for depois), para os meses em que o desconto valeu continuarem no histórico. `isDeductionActive(d, m)` em `server/finance/income.ts`.
+- `netSalaryFor` nunca devolve valor negativo. `installmentTotal` informado recalcula `endMonth` no servidor.
+- **Procedure nova `income.getSummary({ month })`** → `incomeFor(m)` (`MonthIncome`): líquido, descontos ativos, override, receitas do mês com status (`efetivo` recebida, `confirmado`/`previsto`/`estimado` a receber), `revenuesReceivedCents` × `revenuesPendingCents`, `restrictedBenefitCents` (vale + receitas restritas), `totalCents` (o que entra nas contas), `freed` e `endPendingDeductionIds`. A Fase 5 reaproveita `incomeFor` em `projectMonths`.
+- **Modo bruto e compatibilidade:** com `salaryMode = 'gross'`, `incomes.salary` passa a guardar o líquido do mês atual (bruto − descontos ativos), regravado a cada mudança de perfil ou de desconto. Assim as telas que ainda leem `salary` (Home, Histórico, assistente) mostram o líquido. `income.update` (app antigo) grava `netReferenceMonth = mês atual` quando o salário muda.
+- `markReceived` repetido na mesma competência responde `CONFLICT`; recorrente exige competência dentro da vigência. Receita não troca entre recorrente e avulsa (exclua e cadastre de novo). Conta de destino (`bankId`, `salaryBankId`) precisa ser do usuário e não pode ser cartão de crédito.
+- `deleteRevenue` estorna todos os recebimentos aplicados ao saldo (mesma regra de excluir despesa de débito).
+- `adjustDebitBalanceById` ainda não grava `balanceUpdatedAt` (a coluna é da Fase 4, que deve acrescentar isso nas duas funções).
+- `server/finance/loader.ts` tem leitores por entidade (`loadIncomeProfile`, `loadDeductions`, `loadRevenues`, `loadRevenueReceipts`, `loadIncomeOverride`); o `loadSnapshot` da Fase 5 deve compô-los.
+- UI: exclusão confirmada em dois toques dentro do modal (o `Alert` com botões não funciona na web); erros aparecem dentro do modal.
+- Pendente para as fases 1/5: a Home (`hooks/use-expenses.ts#totalIncome`) ainda soma o vale na renda do mês e não considera `revenues`; deve passar a usar `incomeFor`/`getMonthSummary`.
+
 ---
 
 ## Fase 3: Recorrência e parcelas
@@ -838,7 +854,7 @@ Fases que rodarem em paralelo: só uma por vez edita `server/db-migrate.ts`/`dri
 | Router | Novas | Alteradas (compatíveis) |
 |---|---|---|
 | `planning` (novo) | `getMonthSummary`, `getProjection`, `getAlerts`, `getDebts` | — |
-| `income` | `updateProfile`, `listDeductions`, `upsertDeduction`, `deleteDeduction`, `listRevenues`, `upsertRevenue`, `deleteRevenue`, `markReceived`, `unmarkReceived` | `get` (colunas novas) |
+| `income` | `updateProfile`, `getSummary`, `listDeductions`, `upsertDeduction`, `deleteDeduction`, `listRevenues`, `upsertRevenue`, `deleteRevenue`, `markReceived`, `unmarkReceived` | `get` (colunas novas) |
 | `expense` | `generateInstallments`, `moveToNextMonth` | `create` (+installments, +bankId), `update`/`delete` (+scope; saldo pela regra `balanceApplied`), `bulkCreate` (parse quantity), `getByMonth` (materializa, colunas novas), `getByBank` (+bankId) |
 | `recurrence` (novo) | `list`, `create`, `update`, `delete` | — |
 | `card` (novo) | `getSummaries`, `getInvoice`, `listInvoices`, `payInvoice`, `deletePayment`, `addCredit`, `deleteCredit`, `importPreview`, `importConfirm` | — |
@@ -888,3 +904,7 @@ Antes de cada commit: `pnpm check`, `pnpm lint`, `pnpm test` (com `TEST_DATABASE
 | 02/12/2026 | `unpdf` para PDF | ESM, sem nativos, compatível com `esbuild --packages=external` |
 | 02/12/2026 | Ganhos Uber fora da projeção | Escopo; registrar como pendência |
 | 02/12/2026 | Plano alinhado ao código já entregue em paralelo: `shared/money.ts` (API em reais na borda, `splitInstallments` com resto na última parcela), `runOnce`/`app_migrations(name)`, `pgSslOption` em `server/db.ts`, saldo via `server/bank-balance.ts` + `expenses.balanceApplied` | Evitar duas utilidades para o mesmo fim |
+| 02/12/2026 | `revenues`/`revenue_receipts` ganham `appliedBankId` | Estornar exatamente a conta em que o recebimento entrou, mesmo se a receita mudar de conta depois (mesma ideia de `expenses.balanceApplied`) |
+| 02/12/2026 | Desconto `ended` vale pelo intervalo de datas; encerrar sem data grava `endMonth` | Com status global, encerrar apagaria o desconto dos meses passados e, no modo líquido, não liberaria o valor |
+| 02/12/2026 | `income.getSummary` (procedure extra) | A tela de renda e Configurações precisam do líquido calculado no servidor antes da Fase 5 |
+| 02/12/2026 | Modo bruto mantém `incomes.salary` = líquido do mês atual | Telas e apps antigos que leem `salary` continuam corretos sem migração |
