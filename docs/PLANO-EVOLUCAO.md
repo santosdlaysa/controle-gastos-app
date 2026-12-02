@@ -1,0 +1,890 @@
+# Orgenyx: plano de evolução (fases 1 a 9)
+
+> Desenho técnico acordado para a branch `feat/planejamento-financeiro`. Base: código de 02/12/2026 (v2.1.2) e `docs/FUNCIONALIDADES.md`.
+> Cada fase pode ser implementada por um agente diferente. **Este documento é o contrato**: nomes de tabelas, colunas, funções e procedures daqui devem ser usados como estão. Se uma fase precisar divergir, atualize este arquivo na mesma mudança, explicando o motivo na seção 13 (Registro de decisões).
+
+## Sumário
+
+0. [Fundação comum (obrigatória antes de qualquer fase)](#0-fundação-comum)
+1. [Fase 1: Home](#fase-1-home)
+2. [Fase 2: Renda](#fase-2-renda)
+3. [Fase 3: Recorrência e parcelas](#fase-3-recorrência-e-parcelas)
+4. [Fase 4: Cartões e faturas](#fase-4-cartões-e-faturas)
+5. [Fase 5: Planejamento (serviço central)](#fase-5-planejamento)
+6. [Fase 6: Orçamento](#fase-6-orçamento)
+7. [Fase 7: Metas](#fase-7-metas)
+8. [Fase 8: Simulador](#fase-8-simulador)
+9. [Fase 9: Assistente](#fase-9-assistente)
+10. [Ordem de implementação e dependências](#10-ordem-de-implementação)
+11. [Resumo de procedures tRPC](#11-resumo-de-procedures-trpc)
+12. [Plano de testes](#12-plano-de-testes)
+13. [Registro de decisões](#13-registro-de-decisões)
+
+---
+
+## 0. Fundação comum
+
+Os itens marcados "já existe" foram entregues em paralelo (dinheiro, `app_migrations`/`runOnce`, SSL, regra de saldo em `server/bank-balance.ts`). O primeiro agente que precisar dos demais (0.2, 0.3, 0.6) os entrega; os outros reutilizam.
+
+### 0.1 Dinheiro (`shared/money.ts`, **já existe**)
+
+**Decisão:** cálculos em **centavos inteiros** (`number` inteiro, seguro até 2^53). **Colunas novas usam `numeric(12,2)`**, não `bigint`.
+
+Por que `numeric(12,2)`:
+- todas as colunas existentes são `numeric(10,2)`. Usar o mesmo tipo evita duas convenções no banco, mantém `SUM()`/`JOIN` entre tabelas exatos e deixa o painel admin legível;
+- o Drizzle devolve `numeric` como **string** (`"1234.56"`); `toCents(string)` converte por parse de string, sem `parseFloat`, então é exato;
+- `(12,2)` vai até R$ 9.999.999.999,99. As colunas antigas `(10,2)` continuam como estão; não serão alteradas.
+
+API existente (servidor **e** app). Usar estes nomes; não criar equivalentes:
+
+```ts
+parseBRL(input): number | null             // texto do usuário -> REAIS ("1.500,50" -> 1500.5); null se inválido
+toCents(v: number | string | null): number // reais (number ou string do banco) -> centavos
+fromCents(cents): number                   // centavos -> reais (só para exibir/compat)
+centsToDecimal(cents): string              // centavos -> "1234.50" (gravar em numeric)
+formatBRL(reais, { symbol? }): string      // "R$ 1.500,50"
+toMoneyInput(reais): string                // preencher campo ("1500,50")
+splitInstallments(totalCents, n): number[] // resto vai para a ÚLTIMA parcela
+```
+
+Acréscimos permitidos (mesmo arquivo): `parseBRLCents(input): number | null` (extrair o miolo de `parseBRL`, que passa a ser `fromCents(parseBRLCents(x))`) e `sumCents(values)`. Regras de entrada já implementadas em `parseBRL`: aceita `R$`, sinal `-`, vírgula decimal com ponto de milhar (`"1.500,50"`), ponto decimal quando não há vírgula e não são 3 dígitos (`"1500.5"`), `"1.500"` = milhar, mais de 2 casas = inválido.
+
+Convenções de API:
+- **Procedures existentes** mantêm `value: number` em reais (compatibilidade com apps antigos já instalados); no servidor, converter com `toCents` logo na entrada e `centsToDecimal` para gravar.
+- **Procedures novas** recebem e devolvem centavos inteiros em campos com sufixo `Cents` (`amountCents: z.number().int()`). Nada de float em procedure nova.
+- No app, todo campo de valor novo ou tocado usa `parseBRL`/`parseBRLCents` (corrige o problema da vírgula em Configurações e Uber). Exibição sempre por `formatBRL`.
+
+### 0.2 Competência (`shared/competence.ts`)
+
+Competência é sempre string `"YYYY-MM"` (mesmo formato de `expenses.month`). `addMonths` **já existe** em `shared/expense-utils.ts` (aritmética inteira; `getNextMonth` delega para ela). `shared/competence.ts` reexporta `addMonths` de lá (fonte única) e acrescenta:
+
+```ts
+export type Competence = string;
+export const COMPETENCE_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+export const zCompetence;                                         // z.string().regex(COMPETENCE_RE)
+export { addMonths } from "./expense-utils";
+export function monthDiff(from: Competence, to: Competence): number;
+export function monthRange(from: Competence, count: number): Competence[];
+export function daysInMonth(c: Competence): number;
+export function clampDay(c: Competence, day: number): string;     // "YYYY-MM-DD", dia limitado ao fim do mês
+export function todayISO(tz = "America/Sao_Paulo"): string;        // "YYYY-MM-DD" via Intl
+export function competenceOfDate(isoDate: string, tz?: string): Competence;
+```
+
+**Toda função pura recebe `today: string` como parâmetro**; só os loaders/routers chamam `todayISO()`. Isso torna os testes determinísticos.
+
+Colunas novas de data usam `date` do Postgres (`date("x", { mode: "string" })` no Drizzle, valor `"YYYY-MM-DD"`). `expenses.date` (varchar ISO) continua como está.
+
+### 0.3 Status de valor
+
+Toda linha de projeção carrega um `status`:
+
+| Status | Definição exata | Exemplos |
+|---|---|---|
+| `efetivo` | Já aconteceu e está (ou deve estar) refletido no saldo real das contas. **Nunca entra na projeção para frente.** | ver regra de despesas abaixo; receita com `receivedDate`/`revenue_receipts`; pagamento de fatura registrado; aporte de meta registrado |
+| `confirmado` | Existe como linha concreta no banco, com valor conhecido, ainda não liquidado | despesa materializada futura ou não paga; parcela futura; fatura (soma dos itens lançados) não paga; receita avulsa com `expectedDate` |
+| `previsto` | Derivado de uma regra recorrente com valor fixo, ainda não materializado | salário líquido do mês; receita recorrente; recorrência de despesa com `amountIsEstimate = false` |
+| `estimado` | Valor aproximado | recorrência com `amountIsEstimate = true`; saldo não utilizado do orçamento variável; receita recorrente marcada `isEstimate` |
+
+Status de uma despesa (`expenseStatus(e, today)` em `server/finance/status.ts`; despesas não têm coluna de status), na ordem:
+1. crédito: nunca é avaliada sozinha; conta pela fatura (R1, Fase 5);
+2. `balanceApplied = true` → `efetivo` (o servidor já descontou do saldo na criação, ver `server/bank-balance.ts`), **qualquer que seja o mês**;
+3. `paid = true` → `efetivo`;
+4. não-crédito com data ≤ hoje → `efetivo` (legado: assume-se que o saldo informado manualmente já a reflete);
+5. senão → `confirmado`.
+
+Simulações (Fase 8) **não** criam status novo: as linhas ganham `simulated: true`.
+
+### 0.4 Backfills idempotentes (`app_migrations`, **já existe**)
+
+Tabela `app_migrations(name varchar(100) PK, "appliedAt")` e helper local `runOnce(name, fn(tx))` dentro de `ensureSchema` (`server/db-migrate.ts`): insere o nome e executa `fn` na mesma transação só se o nome for novo. **Todo backfill usa `runOnce`** com nome `"AAAA-MM-descricao"` e, além disso, é escrito de forma que rodar de novo não estrague nada (`WHERE coluna IS NULL`, `NOT EXISTS`). Blocos de schema novos vão no fim de `ensureSchema`, antes do `console.log("[db-migrate] Schema OK")`.
+
+### 0.5 SSL condicional do Postgres (**já existe**)
+
+`pgSslOption(url)` em `server/db.ts` (sem SSL para localhost ou `sslmode=disable`), usado por `getDb()` e `ensureSchema`. `closeDb()` encerra o pool nos testes.
+
+### 0.6 Testes de integração
+
+- `tests/helpers/test-db.ts`: lê `TEST_DATABASE_URL`; se ausente, as suítes de integração usam `describe.skipIf(!process.env.TEST_DATABASE_URL)`. Antes de importar qualquer módulo do servidor, define `process.env.DATABASE_URL = process.env.TEST_DATABASE_URL` (o `getDb()` lê essa variável). Nunca lê `.env`.
+- `setupTestDb()`: roda `ensureSchema(url)` **duas vezes** (prova de idempotência) e `truncateAll()` (`TRUNCATE ... RESTART IDENTITY` em todas as tabelas do schema, exceto `app_migrations`). `afterAll` chama `closeDb()`.
+- `createTestUser()` insere em `users`; `callerFor(user)` = `appRouter.createCaller({ user, req: {} as any, res: {} as any })`.
+- Arquivos: unitários em `tests/finance/*.test.ts`, `tests/shared/*.test.ts`; integração em `tests/integration/*.int.test.ts`.
+- Se o Vitest rodar arquivos de integração em paralelo e eles colidirem no mesmo banco, adicionar `vitest.config.ts` com `fileParallelism: false` para `tests/integration`.
+
+### 0.7 Regras transversais
+
+- Toda procedure nova é `protectedProcedure` e filtra por `ctx.user.id`. Nenhuma recebe `userId`. Ao receber `bankId`, `goalId`, `recurrenceId` etc., o servidor confirma que pertencem ao usuário (`assertOwned(table, id, userId)` em `server/finance/ownership.ts`) antes de usar.
+- Escritas que tocam mais de uma linha relacionada (saldo + pagamento, aporte + saldo, divisão de recorrência) usam `db.transaction`.
+- Mudanças de saldo de conta passam **só** por `server/bank-balance.ts` (já existe: `adjustDebitBalance(tx, userId, bankName, deltaCents)`, update atômico `debitBalance + delta`, ignora conta sem saldo). Acrescentar no mesmo arquivo `adjustDebitBalanceById(tx, userId, bankId, deltaCents)` e fazer as duas gravarem `banks."balanceUpdatedAt" = now()` (coluna da Fase 4). `bank.transfer` passa a usá-las, dentro de transação.
+- Regra de saldo de despesas (já implementada, coluna `expenses.balanceApplied`): débito com banco de saldo definido desconta **na criação**; editar estorna e reaplica; excluir devolve; marcar como paga não mexe. Parcelas, recorrências materializadas, importação e Pluggy **não** descontam (ficam `balanceApplied = false` e seguem a regra 0.3).
+- `profile.deleteAccount` deve apagar **todas** as tabelas novas do usuário (e também `banks`, `debtors`, `user_categories`, hoje esquecidas).
+- `expense-db.ts#getExpensesByMonth` lista colunas explicitamente: cada coluna nova de `expenses` precisa ser adicionada ao `select`. O `catch` de fallback continua.
+- CSRF: toda chamada a `/api/trpc` que não seja GET precisa de `Content-Type: application/json` (middleware `rejectNonJsonTrpcMutations` em `server/_core/cors.ts`, que responde 415). Como o cookie de sessão usa `sameSite: "none"`, um formulário de outro site (multipart, text/plain, urlencoded) chegaria com o cookie, e o tRPC executaria mutações sem input. Por isso nenhuma procedure nova pode depender de `FormData` ou `octet-stream`; upload de arquivo usa rota própria, com verificação de origem.
+- Respostas ao cliente nunca incluem `users.passwordHash` (`auth.me` remove o campo).
+- Sem chaves estrangeiras (padrão atual). Integridade é garantida no código e nos índices.
+- Nota: no Drizzle o enum se chama `expense_payment_type`, no banco é `payment_type`. Não mexer; só não criar DDL a partir do Drizzle.
+
+---
+
+## Fase 1: Home
+
+**Objetivo:** a Home deixa de misturar conceitos e mostra três números distintos: **saldo real**, **previsto** e **limite de cartão** (limite nunca é somado a dinheiro).
+
+### Cards (ordem)
+
+| # | Card | Conteúdo | Fonte |
+|---|---|---|---|
+| 1 | **Saldo em contas** | Σ `debitBalance` das contas não-cartão com saldo informado. Subtítulo "Atualizado em dd/mm" (mais antigo `balanceUpdatedAt`) | `planning.getMonthSummary.realBalanceCents` |
+| 2 | **Previsto para o fim do mês** | saldo real + entradas pendentes − saídas pendentes do mês corrente. Chips com o quanto é confirmado, previsto e estimado | `planning.getMonthSummary.projectedEndBalanceCents`, `.breakdown` |
+| 3 | **Livre para gastar** | limite seguro do mês, limite diário e semanal (Fase 6). Antes da Fase 6: só `projectedEndBalanceCents` | `planning.getMonthSummary.budget` |
+| 4 | **Cartões** | por cartão: fatura atual (competência, status, vencimento), limite total, limite disponível e barra de uso (cores atuais 70/90%) | `card.getSummaries` (Fase 4). Antes: cálculo atual |
+| 5 | **Próximo mês** | já existe. Passa a mostrar também o saldo previsto do próximo mês | `expense.getByMonth` (lista) + `planning.getProjection({ months: 2 })` |
+| 6 | **Alertas** | até 3 alertas com "Ver todos" | `planning.getAlerts` |
+| 7 | **Metas** | progresso das 2 metas ativas de maior prioridade (Fase 7) | `goal.list` |
+| 8 | Minhas contas, Devedores, ações rápidas, banner "sem conta" | mantidos | existentes |
+
+Regras de exibição:
+- "Saldo em contas" **não** inclui benefícios restritos (vale) nem limite de cartão. Benefício aparece em linha separada "Vale/benefício: R$ X" quando existir.
+- Contas sem saldo informado aparecem como "—" e não entram na soma (comportamento atual).
+- Cada card trata `isLoading` com skeleton e `isError` com mensagem ("Não foi possível carregar"), sem esconder o resto da tela.
+
+### Backend da Fase 1
+
+Cria o esqueleto de `server/finance/` (ver Fase 5) e `server/planning-router.ts` com `getMonthSummary({ month })`, usando os dados que já existem (renda, despesas, bancos, orçamento). As fases seguintes **estendem** a mesma função; não criam outra.
+
+```ts
+type MonthSummary = {
+  month: Competence;
+  realBalanceCents: Cents;
+  restrictedBenefitCents: Cents;      // vale (Fase 2); 0 antes
+  incomeCents: Cents;                 // renda do mês (override > regra)
+  expensesCents: Cents;               // total lançado no mês (como hoje, para compatibilidade)
+  pendingInCents: Cents;              // entradas ainda não efetivas no mês
+  pendingOutCents: Cents;             // saídas ainda não efetivas (faturas contam pela fatura)
+  projectedEndBalanceCents: Cents;
+  breakdown: Record<"confirmado" | "previsto" | "estimado", { inCents: Cents; outCents: Cents }>;
+  budget: BudgetStatus | null;        // Fase 6
+  cardsCreditLimitCents: Cents;       // só informativo
+  alertsCount: number;
+};
+```
+
+`hooks/use-expenses.ts` continua expondo `totalIncome/totalExpenses/balance` (outras telas usam), mas a Home passa a consumir `hooks/use-planning.ts` (`useMonthSummary(month)`, `useProjection(months)`, `useAlerts(month)`), com `placeholderData: keepPreviousData` como já é feito.
+
+Invalidação: toda mutação de despesa, renda, banco, fatura, meta ou orçamento chama `utils.planning.invalidate()`.
+
+---
+
+## Fase 2: Renda
+
+### 2.1 Evolução de `incomes` (1 linha por usuário, aditivo)
+
+Semântica das colunas atuais, **mantida**:
+- `salary` = salário **líquido** que cai na conta;
+- `vale` = **benefício restrito** (VA/VR/VT). **Não entra no saldo bancário** nem no "livre para gastar"; aparece separado;
+- `other` = outras rendas mensais fixas (tratadas como receita recorrente virtual com status `previsto`; **sem backfill** para `revenues`, para não contar duas vezes).
+
+Colunas novas:
+
+```sql
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "grossSalary" numeric(12,2);
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "salaryMode" varchar(5) NOT NULL DEFAULT 'net';   -- 'net' | 'gross'
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "netReferenceMonth" varchar(7);                    -- competência em que o líquido foi informado
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "salaryDay" smallint;                              -- 1..31, dia previsto do crédito
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "salaryBankId" integer;                            -- conta onde cai o salário (opcional)
+ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "benefitDay" smallint;
+```
+
+Backfill (`runOnce("2026-12-incomes-netref")`): `UPDATE incomes SET "netReferenceMonth" = to_char("updatedAt",'YYYY-MM') WHERE "netReferenceMonth" IS NULL`.
+
+### 2.2 `payroll_deductions`
+
+```sql
+CREATE TABLE IF NOT EXISTS payroll_deductions (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  description varchar(100) NOT NULL,
+  nature varchar(12) NOT NULL,            -- 'consignado' | 'inss' | 'ir' | 'plano' | 'outro'
+  amount numeric(12,2) NOT NULL,          -- > 0
+  "startMonth" varchar(7) NOT NULL,
+  "endMonth" varchar(7),                  -- NULL = sem término; para 'consignado' = "término pendente"
+  "installmentTotal" smallint,            -- consignado: se informado, endMonth = startMonth + total - 1
+  status varchar(8) NOT NULL DEFAULT 'active',  -- 'active' | 'paused' | 'ended'
+  notes varchar(255),
+  "createdAt" timestamp NOT NULL DEFAULT now(),
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS payroll_deductions_user_idx ON payroll_deductions ("userId");
+```
+
+Ativo na competência `m`: `status = 'active' AND startMonth <= m AND (endMonth IS NULL OR m <= endMonth)`.
+
+**Regra inviolável:** desconto em folha **nunca** vira despesa nem linha de saída da projeção. Ele só altera o salário líquido:
+
+```ts
+// server/finance/income.ts
+export function netSalaryFor(m: Competence, income: IncomeProfile, deductions: Deduction[]): Cents;
+// gross: grossSalary − Σ deduções ativas em m
+// net:   salary + Σ deduções ativas em netReferenceMonth e inativas em m   (valor liberado)
+//               − Σ deduções inativas em netReferenceMonth e ativas em m   (desconto novo)
+export function freedByDeductions(m: Competence, deductions: Deduction[]): { deductionId: number; amountCents: Cents }[];
+// deduções cujo endMonth = m − 1 (valor liberado a partir de m)
+```
+
+Alerta `deduction_end_pending`: deduções `consignado` ativas com `endMonth IS NULL`.
+
+### 2.3 Receitas: `revenues` e `revenue_receipts`
+
+```sql
+CREATE TABLE IF NOT EXISTS revenues (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  description varchar(120) NOT NULL,
+  kind varchar(14) NOT NULL,              -- 'recurring' | 'extra' | 'extraordinary'
+  amount numeric(12,2) NOT NULL,          -- > 0
+  "isEstimate" boolean NOT NULL DEFAULT false,
+  "isRestricted" boolean NOT NULL DEFAULT false,  -- benefício que não entra no saldo bancário
+  "bankId" integer,                       -- conta de destino (opcional)
+  competence varchar(7),                  -- extra/extraordinary: competência; recurring: NULL
+  "expectedDate" date,                    -- extra/extraordinary
+  "receivedDate" date,                    -- extra/extraordinary: preenchido = efetivo
+  "receivedAmount" numeric(12,2),
+  "startMonth" varchar(7),                -- recurring
+  "endMonth" varchar(7),                  -- recurring, opcional
+  "dayOfMonth" smallint,                  -- recurring, opcional
+  "createdAt" timestamp NOT NULL DEFAULT now(),
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS revenues_user_idx ON revenues ("userId");
+
+CREATE TABLE IF NOT EXISTS revenue_receipts (       -- recebimento de uma ocorrência recorrente
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  "revenueId" integer NOT NULL,
+  competence varchar(7) NOT NULL,
+  "receivedDate" date NOT NULL,
+  amount numeric(12,2) NOT NULL,
+  "createdAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS revenue_receipts_rev_comp_idx ON revenue_receipts ("revenueId", competence);
+```
+
+- `extra` = renda eventual esperada (freela, 13º); `extraordinary` = não recorrente e incomum (restituição, venda de bem). Na projeção, as duas entram só na própria competência; `extraordinary` é destacada e **não** entra em médias/sugestões de orçamento.
+- Marcar como recebida com `bankId` e `adjustBalance: true` chama `adjustDebitBalanceById(+)`, na mesma transação. Desfazer o recebimento estorna.
+- Renda do mês (`incomeFor(m)`): se `budgets.incomeOverride` existir para `m`, ele substitui salário líquido + `other` (comportamento atual). Receitas (`revenues`) somam por cima.
+
+### Procedures (router `income`, estendido)
+
+- `income.get` (inalterada; devolve as colunas novas também).
+- `income.update` (inalterada, compatível) + `income.updateProfile({ grossSalaryCents?, salaryMode?, salaryDay?, salaryBankId?, benefitDay?, netCents?, valeCents?, otherCents? })`. Quando `netCents` muda, grava `netReferenceMonth = mês atual`.
+- `income.listDeductions()`, `income.upsertDeduction({ id?, description, nature, amountCents, startMonth, endMonth?, installmentTotal?, status })`, `income.deleteDeduction({ id })`.
+- `income.listRevenues({ from?, to? })`, `income.upsertRevenue({...})`, `income.deleteRevenue({ id })`, `income.markReceived({ revenueId, competence?, receivedDate, amountCents, adjustBalance })`, `income.unmarkReceived({ revenueId, competence? })`.
+
+### UI
+
+Configurações → "Renda mensal" vira tela `app/income.tsx`: salário (líquido/bruto), dia, conta; vale (rótulo "Benefício (não entra no saldo)"); descontos em folha (lista + modal); receitas (abas Recorrentes / Extras). Campos com `parseBRL`.
+
+---
+
+## Fase 3: Recorrência e parcelas
+
+### 3.1 Colunas novas em `expenses`
+
+```sql
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "bankId" integer;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentGroupId" varchar(36);   -- uuid estável do grupo
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentNumber" smallint;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentTotal" smallint;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentEndMonth" varchar(7);    -- competência da última parcela
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "recurrenceId" integer;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "paidWithBenefit" boolean NOT NULL DEFAULT false;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "invoiceMonth" varchar(7);           -- Fase 4
+
+CREATE UNIQUE INDEX IF NOT EXISTS expenses_installment_idx
+  ON expenses ("installmentGroupId", "installmentNumber") WHERE "installmentGroupId" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS expenses_recurrence_month_idx
+  ON expenses ("recurrenceId", month) WHERE "recurrenceId" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS expenses_user_month_idx ON expenses ("userId", month);
+CREATE INDEX IF NOT EXISTS expenses_user_bank_idx ON expenses ("userId", "bankId");
+```
+
+No Drizzle: `uniqueIndex(...).on(...).where(sql\`"installmentGroupId" IS NOT NULL\`)`.
+
+`quantity` continua sendo gravado (`"n/m"`) para apps antigos. O servidor é a fonte: em `create`, `update` e `bulkCreate`, se vier `quantity` no formato `n/m` e não vierem os campos novos, o servidor preenche `installmentNumber/Total/EndMonth` e resolve o grupo (`resolveInstallmentGroup`: procura parcela `n−1` do mesmo usuário, mesmo nome normalizado, mesmo total, em `month − 1`; se achar, herda o `installmentGroupId`; senão gera `randomUUID()`). Assim, "Mandar para o próximo mês" de apps antigos continua ligando as parcelas.
+
+### 3.2 Backfills (cada um com `runOnce`)
+
+1. `2026-12-expenses-bankid`: `UPDATE expenses e SET "bankId" = b.id FROM banks b WHERE e."bankId" IS NULL AND e.bank IS NOT NULL AND b."userId" = e."userId" AND b.name = e.bank`.
+2. `2026-12-expenses-installments`: para linhas com `quantity ~ '^\s*\d+\s*/\s*\d+\s*$'` e `installmentGroupId IS NULL`:
+   - `n`, `m` extraídos; `startMonth = month − (n−1)`;
+   - grupo determinístico: `md5(userId || '|' || lower(trim(name)) || '|' || m || '|' || startMonth || '|' || coalesce(bank,''))` formatado como uuid;
+   - em duplicatas (mesmo grupo e mesmo `n`), só a de menor `id` recebe os campos (`ROW_NUMBER()` + `NOT EXISTS` de linha já atribuída). As demais ficam com o grupo nulo e aparecem num alerta "possíveis parcelas duplicadas". **Nada é apagado.**
+   - `installmentEndMonth = startMonth + m − 1`.
+
+O servidor passa a gravar `bankId` em todo `create`/`update` com banco: `upsertBank` passa a devolver o `id` (`INSERT ... ON CONFLICT (userId,name) DO UPDATE SET name = EXCLUDED.name RETURNING id`). `bank` (texto) continua sendo gravado. `bank.delete` passa a fazer, em transação, `UPDATE expenses SET "bankId" = NULL WHERE "bankId" = :id AND "userId" = :uid` (o texto fica, como hoje).
+
+### 3.3 `expense_recurrences`
+
+```sql
+CREATE TABLE IF NOT EXISTS expense_recurrences (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  name varchar(255) NOT NULL,
+  category varchar(100) NOT NULL,
+  amount numeric(12,2) NOT NULL,
+  "amountIsEstimate" boolean NOT NULL DEFAULT false,
+  "dayOfMonth" smallint,                 -- 1..31 (limitado ao fim do mês)
+  "startMonth" varchar(7) NOT NULL,
+  "endMonth" varchar(7),                 -- NULL = sem término
+  "paymentType" payment_type,            -- 'debit' | 'credit' | NULL (sem conta)
+  "paidWithBenefit" boolean NOT NULL DEFAULT false,
+  "bankId" integer,
+  "expenseType" expense_type NOT NULL DEFAULT 'fixed',
+  active boolean NOT NULL DEFAULT true,
+  "createdAt" timestamp NOT NULL DEFAULT now(),
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS expense_recurrences_user_idx ON expense_recurrences ("userId");
+
+CREATE TABLE IF NOT EXISTS expense_recurrence_skips (   -- "excluir só esta" não pode rematerializar
+  "recurrenceId" integer NOT NULL,
+  month varchar(7) NOT NULL,
+  PRIMARY KEY ("recurrenceId", month)
+);
+```
+
+**Materialização sob demanda** (`server/finance/materialize.ts`):
+
+```ts
+export function occurrencesFor(rec: Recurrence, m: Competence): boolean;  // pura
+export async function ensureMonthMaterialized(userId: number, m: Competence, today: string): Promise<void>;
+```
+
+- Chamada por `expense.getByMonth` e `expense.getByBank` **apenas** para `m <= addMonths(competenceOf(today), 1)` (mês atual e o próximo, que a Home mostra). Meses mais distantes **não** são gravados: a projeção usa a regra (status `previsto`).
+- `INSERT ... ON CONFLICT DO NOTHING` sobre `expenses_recurrence_month_idx` (`onConflictDoNothing({ target: [expenses.recurrenceId, expenses.month], where: sql\`"recurrenceId" IS NOT NULL\` })`). Pula meses em `expense_recurrence_skips`. Chamadas concorrentes são seguras.
+- Linha materializada: `clientId = 'rec_' || recurrenceId || '_' || month`, `date = clampDay(m, dayOfMonth ?? 1)` às 12:00, `quantity = NULL`.
+
+### 3.4 Parcelas
+
+Parcelas são **finitas e materializadas todas de uma vez** na criação (até 120), idempotentes pelo índice único.
+
+- `expense.create` ganha `installments?: { total: 2..120, current?: 1..total, amountMode: 'perInstallment' | 'total' }`. O servidor cria as linhas `current..total` em meses consecutivos a partir de `month` (com `splitInstallments` quando `amountMode = 'total'`).
+- `expense.generateInstallments({ id })` substitui o loop do cliente em `generateRemainingInstallments` (mesmo nome de função no hook, agora chamando o servidor). Idempotente: `ON CONFLICT DO NOTHING` em `expenses_installment_idx`. Corrige a duplicação por toque duplo.
+- "Mandar para o próximo mês" continua criando cópia (compatível), mas no servidor: `expense.moveToNextMonth({ id })` → retorna `{ created: boolean }` para a UI não mostrar sucesso falso.
+
+### 3.5 Editar e excluir com escopo
+
+```ts
+expense.update({ id, ...campos, scope?: 'this' | 'thisAndFuture' })     // padrão 'this' (compatível)
+expense.delete({ id, scope?: 'this' | 'thisAndFuture' | 'all' })        // padrão 'this'
+```
+
+| Origem | `this` | `thisAndFuture` | `all` |
+|---|---|---|---|
+| Parcela | altera/exclui a linha | aplica a todas do grupo com `installmentNumber >= n` | exclui o grupo inteiro |
+| Recorrência | altera a linha; exclusão grava `expense_recurrence_skips` | **divide a regra**: antiga recebe `endMonth = m − 1`; nova regra começa em `m` com os novos valores; linhas materializadas com `month >= m` e não pagas passam para a nova regra e recebem os novos valores. Exclusão: `endMonth = m − 1` e apaga as materializadas futuras não pagas | exclui a regra e as materializadas não pagas; pagas ficam (com `recurrenceId` mantido) |
+| Avulsa | normal | = `this` | = `this` |
+
+Tudo em transação.
+
+### 3.6 Dívidas: saldo restante e valor liberado
+
+```ts
+// server/finance/installments.ts
+export function groupStatus(rows: ExpenseRow[], asOf: Competence): {
+  groupId: string; name: string; installmentCents: Cents; total: number;
+  paidCount: number; remainingCount: number; remainingCents: Cents;
+  endMonth: Competence; freedFromMonth: Competence;   // endMonth + 1
+};
+// restante = Σ parcelas com month > asOf, mais a de asOf se não paga
+export function freedByInstallments(m: Competence, groups: GroupStatus[]): Cents; // grupos com endMonth = m − 1
+```
+
+Procedure: `planning.getDebts()` → parcelamentos (grupos com parcelas restantes) + consignados (`payroll_deductions`) com restante (`amount × meses até endMonth`, ou "término pendente").
+
+### Procedures
+
+`expense.create` (estendida), `expense.update` (+`scope`), `expense.delete` (+`scope`), `expense.bulkCreate` (parse de `quantity`), `expense.generateInstallments`, `expense.moveToNextMonth`, `recurrence.list`, `recurrence.create`, `recurrence.update({ id, ..., fromMonth? })` (com `fromMonth` = divisão), `recurrence.delete({ id, keepMaterialized })`, `planning.getDebts`.
+
+### UI
+
+`components/expense-modal.tsx`: o campo "Quantidade/Parcelas" vira seletor "Única / Parcelada / Recorrente" (parcelada: nº de parcelas e "valor da parcela/valor total"; recorrente: dia, término opcional). Edição de parcela/recorrente pergunta "Só esta" / "Esta e as próximas" (e "Todas" ao excluir). Mantém o texto livre legado em despesas antigas sem grupo.
+
+---
+
+## Fase 4: Cartões e faturas
+
+### 4.1 `banks`
+
+```sql
+ALTER TABLE banks ADD COLUMN IF NOT EXISTS "closingDay" smallint;     -- 1..31
+ALTER TABLE banks ADD COLUMN IF NOT EXISTS "dueDay" smallint;         -- 1..31
+ALTER TABLE banks ADD COLUMN IF NOT EXISTS "balanceUpdatedAt" timestamp;
+```
+
+`bank.create`/`updateLimits` aceitam `closingDay`, `dueDay` (opcionais). Corrigir junto: `bank.getById` passa a filtrar por `userId` (IDOR da seção 17).
+
+### 4.2 Competência da fatura
+
+Competência da fatura = **mês do vencimento**.
+
+```ts
+// server/finance/card.ts (pura)
+export function invoiceCompetence(purchaseDate: string, closingDay: number, dueDay: number): Competence;
+// closeMonth = dia(compra) < closingDay(clamp) ? mês(compra) : mês(compra)+1
+// dueMonth   = dueDay > closingDay ? closeMonth : closeMonth+1
+export function invoiceDates(c: Competence, closingDay: number, dueDay: number): { closingDate: string; dueDate: string };
+```
+
+- Ao criar/editar despesa `paymentType = 'credit'` com `bankId` de cartão que tem `closingDay`/`dueDay`: o servidor grava `invoiceMonth = invoiceCompetence(date, ...)`; parcela `k` = `invoiceMonth + (k−1)`.
+- Sem `closingDay` (legado): `invoiceMonth = month`. Em leituras, usar sempre `coalesce("invoiceMonth", month)`.
+- `expenses.month` continua sendo o mês em que o usuário lançou (as listas mensais atuais não mudam).
+
+### 4.3 Tabelas
+
+```sql
+CREATE TABLE IF NOT EXISTS credit_card_invoices (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  "bankId" integer NOT NULL,
+  competence varchar(7) NOT NULL,
+  status varchar(8) NOT NULL DEFAULT 'open',   -- 'open' | 'closed' | 'paid' | 'partial'
+  "totalAmount" numeric(12,2),                 -- snapshot gravado quando fica 'paid'
+  "paidAmount" numeric(12,2) NOT NULL DEFAULT 0,
+  "paymentBankId" integer,                     -- última conta usada
+  "closingDate" date,
+  "dueDate" date,
+  "paidAt" timestamp,
+  "createdAt" timestamp NOT NULL DEFAULT now(),
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cc_invoices_user_bank_comp_idx ON credit_card_invoices ("userId","bankId",competence);
+
+CREATE TABLE IF NOT EXISTS credit_card_payments (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  "invoiceId" integer NOT NULL,
+  amount numeric(12,2) NOT NULL,               -- > 0
+  "paymentBankId" integer,                     -- NULL = pago por fora (não mexe em saldo)
+  "paidAt" date NOT NULL,
+  "clientRequestId" varchar(64) NOT NULL,
+  "createdAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cc_payments_user_req_idx ON credit_card_payments ("userId","clientRequestId");
+
+CREATE TABLE IF NOT EXISTS card_credits (       -- estornos, créditos, ajustes
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  "bankId" integer NOT NULL,
+  competence varchar(7) NOT NULL,              -- fatura afetada
+  kind varchar(10) NOT NULL,                   -- 'refund' | 'credit' | 'adjustment'
+  amount numeric(12,2) NOT NULL,               -- COM SINAL: refund/credit < 0; adjustment ± 
+  description varchar(255) NOT NULL,
+  "relatedExpenseId" integer,
+  "createdAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS card_credits_user_bank_comp_idx ON card_credits ("userId","bankId",competence);
+```
+
+Decisão: estornos ficam em `card_credits` e **não** em `expenses` com valor negativo. Assim `SUM(expenses.value)` (histórico, categorias, exportação) continua correto e o `z.number().positive()` atual não muda.
+
+O total da fatura é **sempre calculado**: `total(c) = Σ despesas crédito com coalesce(invoiceMonth, month) = c e bankId (ou bank) = cartão + Σ card_credits(c)`. A linha em `credit_card_invoices` é criada sob demanda (`ensureInvoice`) no primeiro pagamento/consulta de detalhe. Status derivado em `invoiceStatus(total, paid, closingDate, today)`: `paid` se `paid >= total > 0`; `partial` se `0 < paid < total`; senão `closed` se `today >= closingDate`, `open` caso contrário. Gravado em cada escrita, mas a leitura sempre recalcula.
+
+### 4.4 Pagamento de fatura (sem despesa duplicada)
+
+`card.payInvoice({ bankId, competence, amountCents, paymentBankId?, paidAt, clientRequestId })`, em uma transação:
+1. `ensureInvoice`; insere em `credit_card_payments` (`ON CONFLICT` no `clientRequestId` → devolve o resultado anterior, idempotente);
+2. se `paymentBankId`: `adjustDebitBalanceById(tx, uid, paymentBankId, −amount)`;
+3. recalcula `paidAmount`/`status`; se ficou `paid`, grava `totalAmount` e `paidAt` e marca `paid = true` nas despesas de crédito da fatura (mantém o filtro "Não pagas").
+
+**Nenhuma linha em `expenses` é criada.** `card.deletePayment({ paymentId })` desfaz tudo (estorna o saldo e desmarca `paid` se a fatura deixar de estar paga).
+
+Limite disponível = `creditLimit − Σ (total − pago)` de todas as faturas não pagas do cartão, incluindo parcelas futuras (o limite fica comprometido pelo total parcelado).
+
+### 4.5 Migração `bank` (texto) → `bankId`
+
+Progressiva, sem remover `bank`:
+1. Fase 3 já grava `bankId` e faz backfill.
+2. Leituras novas (`server/finance/*`, `card.*`) usam `bankId`; quando nulo, caem para `bank` comparando com `banks.name` (`resolveBankId(row, banksByName)`).
+3. `expense.getByBank` ganha `bankId?` além de `bankName` (o app passa a usar `bankId`; `bankName` fica para apps antigos).
+4. Remoção do texto: **fora deste plano**.
+
+### 4.6 Importação de fatura em PDF
+
+- **Biblioteca:** `unpdf` (ESM, build serverless do pdf.js, sem dependências nativas). Funciona com `esbuild --packages=external` porque fica em `node_modules` e é importada em tempo de execução. `pdf-parse@1` foi descartado (carrega arquivo de teste no import); `pdfjs-dist` direto exige configurar worker.
+- **Cliente:** `expo-document-picker` (funciona em Android, iOS e Web) → base64 → `card.importPreview`. Limite de 5 MB validado nos dois lados.
+- **Servidor** (`server/finance/pdf-import/`): `extractText` em memória → parser por emissor (`parsers/nubank.ts`, `parsers/generic.ts`, interface `InvoiceParser { canParse(text): boolean; parse(text): ParsedItem[] }`) → prévia `{ items: [{ date, description, amountCents, installment?: { n, m }, kind: 'purchase'|'refund'|'fee' , duplicateOf?: expenseId }], detectedCompetence, totalCents }`.
+- **Nada é gravado nem logado**: sem `console.log` do texto/itens, sem gravar o arquivo; o buffer sai de escopo. Erros devolvem só mensagens genéricas ("Não foi possível ler o PDF").
+- `card.importConfirm({ bankId, competence, items })`: cria despesas (compras/tarifas) e `card_credits` (estornos), com `clientId = 'pdf_' + sha256(userId|bankId|date|description|amountCents|ordem)` → dedupe pelo índice `(userId, clientId)` existente. Parcela `n/m` importada vira grupo pela regra 3.1. `source = 'import'`: `ALTER TYPE expense_source ADD VALUE IF NOT EXISTS 'import'` (aditivo) e atualizar `expenseSourceEnum`.
+
+### Procedures (`server/card-router.ts`, router `card`)
+
+`card.getSummaries({ month })`, `card.getInvoice({ bankId, competence })` (itens, créditos, pagamentos, datas, status), `card.listInvoices({ bankId, from, count })`, `card.payInvoice`, `card.deletePayment`, `card.addCredit`, `card.deleteCredit`, `card.importPreview`, `card.importConfirm`. Alterações: `bank.create`/`bank.updateLimits` (+closingDay/dueDay), `bank.getById` (filtro por usuário), `bank.transfer` (transação + ledger), `expense.getByBank` (+bankId).
+
+### UI
+
+`app/bank/[id].tsx` no modo crédito passa a mostrar a fatura da competência (abas por fatura, status, vencimento), botão "Pagar fatura" (conta de pagamento opcional, valor total ou parcial), "Adicionar estorno/crédito" e "Importar PDF". O ajuste de saldo feito no cliente desta tela não deve existir (o servidor aplica a regra `balanceApplied`); não pode haver desconto duplo.
+
+---
+
+## Fase 5: Planejamento
+
+### 5.1 Estrutura `server/finance/`
+
+| Arquivo | Conteúdo | DB? |
+|---|---|---|
+| `types.ts` | `FinanceSnapshot`, `ProjectionLine`, `ProjectionMonth`, `Alert`, `BudgetStatus` | não |
+| `status.ts` | `expenseStatus`, regras do 0.3 | não |
+| `income.ts` | `netSalaryFor`, `freedByDeductions`, `incomeFor` | não |
+| `recurrence.ts` | `occurrencesFor`, `splitRecurrence` (pura) | não |
+| `installments.ts` | `groupStatus`, `freedByInstallments` | não |
+| `card.ts` | `invoiceCompetence`, `invoiceDates`, `invoiceTotal`, `invoiceStatus`, `availableLimit` | não |
+| `budget.ts` | Fase 6 | não |
+| `goals.ts` | Fase 7 | não |
+| `projection.ts` | `projectMonths` | não |
+| `alerts.ts` | `computeAlerts` | não |
+| `scenario.ts` | Fase 8 `applyScenario` | não |
+| `loader.ts` | `loadSnapshot(userId, from, to)`: **única** leitura de banco do serviço | sim |
+| `materialize.ts`, `ownership.ts` (saldo: `server/bank-balance.ts`) | escritas e verificações | sim |
+| `index.ts` | API pública: `getMonthSummary`, `getProjection`, `getAlerts`, `getDebts`, `simulate` (loader + funções puras) | via loader |
+
+```ts
+type FinanceSnapshot = {
+  today: string;                          // "YYYY-MM-DD"
+  banks: BankRow[];                       // com saldo, isCredit, limite, dias
+  income: IncomeProfile | null; deductions: Deduction[];
+  revenues: Revenue[]; revenueReceipts: RevenueReceipt[];
+  incomeOverrides: Record<Competence, Cents>;
+  expenses: ExpenseRow[];                 // meses [from − 1, to], já com bankId resolvido
+  recurrences: Recurrence[]; skips: Set<string>;
+  cardCredits: CardCredit[]; invoices: InvoiceRow[]; payments: PaymentRow[];
+  budgets: ResolvedBudget[];              // Fase 6, por competência
+  goals: Goal[]; contributions: Contribution[]; goalTargets: GoalTarget[];
+};
+type ProjectionLine = {
+  source: 'salary'|'other_income'|'revenue'|'expense'|'recurrence'|'invoice'|'variable_budget'|'goal'|'benefit';
+  refId: number | string | null; description: string;
+  direction: 'in' | 'out'; amountCents: Cents; status: 'confirmado'|'previsto'|'estimado';
+  date: string | null; simulated?: boolean;
+};
+type ProjectionMonth = {
+  month: Competence; openingCents: Cents; inCents: Cents; outCents: Cents; closingCents: Cents;
+  reservedForGoalsCents: Cents; freeCents: Cents;       // closing − reservado acumulado em metas
+  restrictedBenefitCents: Cents; lines: ProjectionLine[];
+  freedCents: Cents;                                    // valor liberado no mês (parcelas/consignados)
+};
+export function projectMonths(s: FinanceSnapshot, from: Competence, count: number): ProjectionMonth[]; // 1..36
+```
+
+### 5.2 Algoritmo de `projectMonths`
+
+- `opening(primeiro mês)` = saldo real (Σ `debitBalance` de contas não-cartão com saldo). Se `from` ≠ mês atual, projeta desde o mês atual e descarta os meses anteriores a `from` (o mês atual é sempre a base).
+- Mês corrente: só entram itens **não efetivos** (o saldo informado já reflete os efetivos). Meses futuros: tudo.
+- Entradas: salário líquido (`previsto`; no mês corrente, efetivo se `salaryDay <= dia de hoje`; se `incomeOverride`, ele substitui salário + other), `other` (`previsto`), receitas (`recurring` → previsto/estimado se não houver `revenue_receipts`; `extra`/`extraordinary` → confirmado se não recebidas).
+- Saídas, aplicando as regras anti-dupla-contagem:
+
+| # | Regra |
+|---|---|
+| R1 | Despesa de crédito **nunca** entra individualmente: conta só pela fatura (`invoice`) na competência de vencimento, pelo valor `total − pago`. Recorrências de crédito somam na fatura prevista da competência. |
+| R2 | Orçamento variável conta só o **saldo não utilizado**: `max(0, V(m) − gastoVariável(m))` (`estimado`). Despesas variáveis já lançadas contam por si (no débito) ou pela fatura (no crédito). |
+| R3 | Recorrência materializada em `m` usa a linha da despesa; a regra é ignorada naquele mês (dedupe por `recurrenceId + month`). Meses em `skips` não geram nada. |
+| R4 | Desconto em folha nunca é saída; só ajusta o líquido (2.2). |
+| R5 | Benefício restrito (`vale`, `revenues.isRestricted`) e despesas com `paidWithBenefit` ficam fora do fluxo bancário; vão para `restrictedBenefitCents`. |
+| R6 | Pagamento de fatura, transferência entre contas e aporte em meta **não** são consumo. Aporte reduz `freeCents`, não `closingCents` (o dinheiro continua no patrimônio). |
+| R7 | Despesa sem conta (dinheiro, empréstimo) entra como saída normal, sem conta associada. |
+| R8 | Ganhos Uber ficam fora da projeção nesta versão (registrado como pendência). |
+
+- `closing = opening + in − out`; `opening(m+1) = closing(m)`.
+
+### 5.3 Alertas (`computeAlerts(s, months)`)
+
+`{ code, severity: 'info'|'warning'|'danger', month?, refId?, message, amountCents? }`. Códigos: `negative_balance` (closing < 0 em algum mês), `low_free_balance` (free < margem de segurança), `invoice_due_soon` (vence em ≤ 5 dias e não paga), `card_limit_high` (uso ≥ 90%), `variable_budget_exceeded`, `category_budget_exceeded`, `deduction_end_pending`, `installment_ending` (grupo termina no mês; mostra o valor liberado), `goal_behind`, `expenses_without_account`, `balance_stale` (`balanceUpdatedAt` > 30 dias), `possible_duplicate_installments`. Mensagens em português, prontas para a UI.
+
+### Procedures (`server/planning-router.ts`, router `planning`)
+
+`planning.getMonthSummary({ month })`, `planning.getProjection({ from?: Competence, months: z.number().int().min(1).max(36) })`, `planning.getAlerts({ month? })`, `planning.getDebts()`.
+
+### UI
+
+Nova tela `app/planning.tsx` (menu lateral "Planejamento"): seletor 3/6/12/24/36 meses, gráfico de barras do saldo previsto (reutilizar o componente de barras do Histórico), lista por mês com linhas agrupadas por status, eventos de valor liberado, alertas.
+
+---
+
+## Fase 6: Orçamento
+
+### 6.1 Dados
+
+```sql
+CREATE TABLE IF NOT EXISTS budget_defaults (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL UNIQUE,
+  "totalBudget" numeric(12,2),
+  "variableBudget" numeric(12,2),
+  "safetyMargin" numeric(12,2) NOT NULL DEFAULT 0,
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS category_budget_defaults (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  category varchar(100) NOT NULL,
+  amount numeric(12,2) NOT NULL,
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cat_budget_defaults_user_cat_idx ON category_budget_defaults ("userId", category);
+ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "variableBudget" numeric(12,2);   -- NULL = usa o padrão
+```
+
+Resolução para a competência `m` (`resolveBudget(m, defaults, monthRow, catDefaults, catMonth)`):
+- total: `budgets.totalBudget` do mês se a linha existe **e** `> 0`; senão o padrão. (A linha de `budgets` também é criada por `incomeOverride` com `totalBudget = 0`, por isso 0 significa "não definido".)
+- variável: `budgets.variableBudget` se não nulo; senão o padrão.
+- por categoria: a linha do mês para aquela categoria, se existir; senão o padrão.
+- `updateCategories` (por mês) passa a gravar só ajustes do mês. Não apagar padrões.
+
+Backfill `runOnce('2026-12-budget-defaults')`: para cada usuário sem `budget_defaults`, copiar o `totalBudget` (>0) do mês mais recente e as `category_budgets` desse mês como padrão. Hoje o orçamento "some" ao virar o mês; isso corrige.
+
+### 6.2 Fórmulas (`server/finance/budget.ts`)
+
+Para a competência corrente `m`, hoje `d`, `D = daysInMonth(m)`, dias restantes `r = D − d + 1` (meses futuros: `r = D`):
+
+```
+V  = orçamento variável resolvido
+S  = Σ despesas expenseType='variable' do mês (débito, crédito e sem conta; exceto paidWithBenefit)
+restanteVariavel = max(0, V − S)
+caixaDisponivel  = saldoReal + entradasPendentes(m) − saídasPendentes(m) sem a linha variable_budget
+                   − aportesDeMetaPlanejados(m) − margemSeguranca
+limiteSeguro     = V definido ? max(0, min(restanteVariavel, caixaDisponivel)) : max(0, caixaDisponivel)
+limiteDiario     = floor(limiteSeguro / r)
+limiteSemanal    = limiteDiario × min(7, r)
+excedido         = S > V
+```
+
+```ts
+type BudgetStatus = {
+  totalBudgetCents: Cents | null; variableBudgetCents: Cents | null; variableSpentCents: Cents;
+  variableRemainingCents: Cents; safeToSpendCents: Cents; dailyLimitCents: Cents; weeklyLimitCents: Cents;
+  daysRemaining: number; exceeded: boolean;
+  categories: { category: string; budgetCents: Cents | null; spentCents: Cents; remainingCents: Cents; source: 'month' | 'default' }[];
+};
+```
+
+### Procedures (router `budget`, estendido)
+
+`budget.get` (inalterada; devolve também o resolvido), `budget.getStatus({ month })` → `BudgetStatus`, `budget.getDefaults()`, `budget.updateDefaults({ totalBudgetCents?, variableBudgetCents?, safetyMarginCents?, categories?: {category, amountCents}[] })`, `budget.updateMonth({ month, totalBudgetCents?, variableBudgetCents?, categories? })`. As antigas `updateTotal`/`updateCategories` continuam funcionando para apps antigos.
+
+### UI
+
+Configurações → "Orçamento": "Padrão (todo mês)" e "Ajuste deste mês", campo "Orçamento de gastos variáveis" e "Margem de segurança". Categorias mostra origem (padrão/ajuste). Home card 3 usa `BudgetStatus`.
+
+---
+
+## Fase 7: Metas
+
+### 7.1 Dados
+
+```sql
+CREATE TABLE IF NOT EXISTS financial_goals (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  name varchar(120) NOT NULL,
+  "targetAmount" numeric(12,2) NOT NULL,
+  "targetMonth" varchar(7),
+  "bankId" integer,                       -- conta onde o dinheiro da meta fica (opcional)
+  priority smallint NOT NULL DEFAULT 0,
+  status varchar(10) NOT NULL DEFAULT 'active',   -- 'active' | 'paused' | 'done' | 'cancelled'
+  "createdAt" timestamp NOT NULL DEFAULT now(),
+  "updatedAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS financial_goals_user_idx ON financial_goals ("userId");
+
+CREATE TABLE IF NOT EXISTS goal_contributions (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  "goalId" integer NOT NULL,
+  amount numeric(12,2) NOT NULL,          -- > 0 aporte; < 0 resgate
+  competence varchar(7) NOT NULL,
+  date date NOT NULL,
+  "fromBankId" integer,
+  "toBankId" integer,
+  note varchar(255),
+  "clientRequestId" varchar(64) NOT NULL,
+  "createdAt" timestamp NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS goal_contrib_user_req_idx ON goal_contributions ("userId","clientRequestId");
+CREATE INDEX IF NOT EXISTS goal_contrib_goal_idx ON goal_contributions ("goalId");
+
+CREATE TABLE IF NOT EXISTS goal_monthly_targets (
+  id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  "userId" integer NOT NULL,
+  "goalId" integer NOT NULL,
+  competence varchar(7) NOT NULL,
+  amount numeric(12,2) NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS goal_targets_goal_comp_idx ON goal_monthly_targets ("goalId", competence);
+```
+
+### 7.2 Regras
+
+- **Aporte é transferência, não consumo.** Não aparece em despesas, categorias, orçamento nem histórico de gastos. Na projeção, reduz `freeCents` (R6).
+- Se `fromBankId` e `toBankId` forem contas diferentes, o aporte move saldo (`adjustDebitBalanceById` nas duas, na mesma transação, como `bank.transfer`). Se não, é só reserva (o dinheiro fica na mesma conta, marcado para a meta).
+- **Um mesmo saldo não pode estar em duas metas.** Invariantes verificados em transação, com `SELECT ... FOR UPDATE` nas contas envolvidas:
+  - por conta: `Σ guardado das metas com bankId = X  ≤  debitBalance(X)`;
+  - global: `Σ guardado de todas as metas  ≤  Σ saldos positivos das contas`;
+  - cada aporte pertence a exatamente uma meta; resgate não pode passar do guardado.
+  - Quando o saldo de uma conta cai abaixo do reservado (ex.: atualização manual), não bloquear: gerar alerta `goal_overallocated`.
+- `saved(goal) = Σ contributions.amount`.
+- Meta mensal na competência `m`: `goal_monthly_targets` se existir; senão `ceil((target − saved) / max(1, monthDiff(m, targetMonth) + 1))` em centavos (sem `targetMonth`: sem meta mensal automática).
+- `goalProgress(goal, contributions, targets, m)` → `{ savedCents, remainingCents, monthTargetCents, monthContributedCents, onTrack }`. `onTrack = false` gera `goal_behind`.
+
+### Procedures (`server/goal-router.ts`, router `goal`)
+
+`goal.list()`, `goal.get({ id })`, `goal.upsert({ id?, name, targetAmountCents, targetMonth?, bankId?, priority, status })`, `goal.delete({ id })` (só sem aportes; senão `status = 'cancelled'`), `goal.contribute({ goalId, amountCents, date, fromBankId?, toBankId?, note?, clientRequestId })`, `goal.deleteContribution({ id })`, `goal.setMonthlyTarget({ goalId, competence, amountCents | null })`.
+
+### UI
+
+Tela `app/goals.tsx` (menu lateral "Metas"): lista com progresso, detalhe com aportes e metas mensais, modal "Guardar dinheiro"/"Resgatar".
+
+---
+
+## Fase 8: Simulador
+
+Reutiliza **exatamente** o mesmo `projectMonths` sobre um snapshot modificado em memória. Nada é persistido.
+
+```ts
+type Scenario = {
+  purchases?: { description: string; amountCents: Cents; installments: number; bankId?: number; paymentType?: 'debit'|'credit'; date: string }[];
+  extraExpenses?: { description: string; amountCents: Cents; month: Competence; recurringUntil?: Competence }[];
+  extraIncomes?: { description: string; amountCents: Cents; month: Competence; recurringUntil?: Competence }[];
+  removeRecurrenceIds?: number[];
+  payOffInstallmentGroupIds?: string[];           // quitação antecipada
+  salaryChangeCents?: { fromMonth: Competence; netCents: Cents };
+  variableBudgetCents?: Cents;
+};
+// server/finance/scenario.ts
+export function applyScenario(s: FinanceSnapshot, sc: Scenario): FinanceSnapshot;   // pura, não muta s; linhas novas com simulated: true
+```
+
+`simulation.run({ months: 1..36, scenario })` → `{ baseline: ProjectionMonth[], simulated: ProjectionMonth[], diff: { month, closingDeltaCents, freeDeltaCents }[], alertsAdded: Alert[], verdict: 'ok' | 'tight' | 'negative' }`.
+- `negative`: algum `closing < 0` no simulado; `tight`: algum `free < safetyMargin`; senão `ok`.
+- Implementada como `.mutation` **sem efeitos colaterais** (o input pode ser grande demais para GET). Documentar no código. `ownership` é verificado para `bankId`/`recurrenceId`/grupos citados.
+- Compras no crédito usam `invoiceCompetence` do cartão (R1).
+
+UI: tela `app/simulator.tsx` ("Posso comprar?"): valor, parcelas, cartão/conta, data; resultado com gráfico baseline × simulado e veredito.
+
+---
+
+## Fase 9: Assistente
+
+### 9.1 Provedor configurável
+
+`server/_core/env.ts` ganha (com fallback para as atuais):
+
+```
+ASSISTANT_API_URL   -> fallback BUILT_IN_FORGE_API_URL (base OpenAI-compatível, ex.: https://api.openai.com)
+ASSISTANT_API_KEY   -> fallback BUILT_IN_FORGE_API_KEY
+ASSISTANT_MODEL     -> fallback BUILT_IN_FORGE_MODEL ("gpt-4o-mini")
+ASSISTANT_MAX_TOKENS (padrão 1024)
+```
+
+`invokeLLM` recebe `opts?: { apiUrl, apiKey, model, maxTokens }`. O campo não padrão `thinking` só é enviado se `ASSISTANT_SEND_THINKING=true` (provedores OpenAI rejeitam ou ignoram). Corrigir a mensagem de `assertApiKey`. Sem chave configurada, `assistant.chat` devolve erro amigável ("Assistente indisponível no momento").
+
+### 9.2 Tools (somente leitura)
+
+`server/assistant/tools.ts`: cada tool = `{ definition: Tool, input: zodSchema, run(userId, args, today) }`. Os argumentos são validados com zod; **`userId` vem sempre de `ctx.user.id`, nunca dos argumentos**. Todas chamam `server/finance/index.ts`.
+
+| Tool | Args | Chama |
+|---|---|---|
+| `get_month_summary` | `month?` | `getMonthSummary` |
+| `get_projection` | `months` (1..36) | `getProjection` |
+| `get_alerts` | `month?` | `getAlerts` |
+| `get_budget_status` | `month?` | `budget.getStatus` (serviço) |
+| `list_expenses` | `month`, `category?`, `bankName?`, `limit ≤ 50` | loader |
+| `get_card_invoices` | `bankName?`, `month?` | `card` (serviço) |
+| `get_debts` | — | `getDebts` |
+| `get_goals` | — | `goals` (serviço) |
+| `simulate_purchase` | `amount` (reais, string "1.500,50" ou número), `installments`, `bankName?`, `date?` | `simulate` |
+
+Resultados em JSON com `*Cents` e o texto formatado (`formatBRL(fromCents(c))`) lado a lado, para o modelo não fazer contas.
+
+### 9.3 Fluxo
+
+`assistant.chat({ messages })` (o `month` atual vira opcional): loop de no máximo 5 rodadas de `tool_calls` → executa → devolve `role: 'tool'` → resposta final. Prompt de sistema curto, em português, com a data de hoje, a regra "use as ferramentas para qualquer número; não invente valores" e a regra "você não altera dados". **Sem escrita automática**: nenhuma tool muta dados. Se o usuário pedir para lançar algo, a resposta pode incluir `suggestedAction: { type: 'create_expense', draft }`, que o app abre no formulário já preenchido para o usuário confirmar.
+
+Limites: 20 mensagens por conversa, 8 000 caracteres por mensagem, rate limit em memória de 30 chamadas/hora por usuário. Não logar conteúdo de mensagens nem resultados de tools.
+
+UI: `app/(tabs)/assistant.tsx` deixa de ser placeholder: chat com histórico local (estado da tela), sugestões rápidas ("Quanto posso gastar hoje?", "Posso comprar algo de R$ 2.000 em 10x?").
+
+---
+
+## 10. Ordem de implementação
+
+| Ordem | Fase | Depende de |
+|---|---|---|
+| 1 | Fundação (seção 0) + Fase 1 (Home com `getMonthSummary` básico) | — |
+| 2 | Fase 2 Renda | 0 |
+| 3 | Fase 3 Recorrência/parcelas | 0 |
+| 4 | Fase 4 Cartões | 3 (`bankId`, `invoiceMonth`) |
+| 5 | Fase 5 Planejamento | 2, 3, 4 (usa o que existir; campos ausentes = vazio) |
+| 6 | Fase 6 Orçamento | 5 |
+| 7 | Fase 7 Metas | 5 |
+| 8 | Fase 8 Simulador | 5 (6 e 7 opcionais) |
+| 9 | Fase 9 Assistente | 5, 8 |
+
+Fases que rodarem em paralelo: só uma por vez edita `server/db-migrate.ts`/`drizzle/schema.ts` em cada commit; adicionar blocos novos **no fim** de `ensureSchema` (antes do `console.log`) para reduzir conflitos. A Home (Fase 1) é revisitada ao fim das fases 4, 6 e 7 para ligar os cards 3, 4 e 7.
+
+---
+
+## 11. Resumo de procedures tRPC
+
+| Router | Novas | Alteradas (compatíveis) |
+|---|---|---|
+| `planning` (novo) | `getMonthSummary`, `getProjection`, `getAlerts`, `getDebts` | — |
+| `income` | `updateProfile`, `listDeductions`, `upsertDeduction`, `deleteDeduction`, `listRevenues`, `upsertRevenue`, `deleteRevenue`, `markReceived`, `unmarkReceived` | `get` (colunas novas) |
+| `expense` | `generateInstallments`, `moveToNextMonth` | `create` (+installments, +bankId), `update`/`delete` (+scope; saldo pela regra `balanceApplied`), `bulkCreate` (parse quantity), `getByMonth` (materializa, colunas novas), `getByBank` (+bankId) |
+| `recurrence` (novo) | `list`, `create`, `update`, `delete` | — |
+| `card` (novo) | `getSummaries`, `getInvoice`, `listInvoices`, `payInvoice`, `deletePayment`, `addCredit`, `deleteCredit`, `importPreview`, `importConfirm` | — |
+| `bank` | — | `create`/`updateLimits` (+closingDay, dueDay), `getById` (filtro userId), `transfer` (transação), `delete` (zera bankId), `getAll` (+campos) |
+| `budget` | `getStatus`, `getDefaults`, `updateDefaults`, `updateMonth` | `get` (devolve resolvido) |
+| `goal` (novo) | `list`, `get`, `upsert`, `delete`, `contribute`, `deleteContribution`, `setMonthlyTarget` | — |
+| `simulation` (novo) | `run` | — |
+| `assistant` | — | `chat` (tools, provedor por env) |
+| `profile` | — | `deleteAccount` (apaga todas as tabelas novas + banks/debtors/user_categories) |
+
+Arquivos novos: `shared/competence.ts`, `server/finance/*` (5.1), `server/finance/pdf-import/{index,parsers/nubank,parsers/generic}.ts`, `server/planning-router.ts`, `server/recurrence-router.ts`, `server/card-router.ts`, `server/goal-router.ts`, `server/simulation-router.ts`, `server/assistant/tools.ts`, `hooks/use-planning.ts`, `hooks/use-cards.ts`, `hooks/use-goals.ts`, `app/income.tsx`, `app/planning.tsx`, `app/goals.tsx`, `app/simulator.tsx`, `tests/helpers/test-db.ts`.
+
+---
+
+## 12. Plano de testes
+
+Comando: `TEST_DATABASE_URL=postgres://postgres:test@localhost:54329/orgenyx_test pnpm test`. Sem `TEST_DATABASE_URL`, as suítes de integração são puladas (não falham).
+
+| Fase | Unitários (funções puras) | Integração (Postgres de teste, via `createCaller`) |
+|---|---|---|
+| 0 | `parseBRL`/`parseBRLCents` ("1.500,50", "1500.5", "1.500", "-10,00", "abc", "1,234"), `toCents("0.1")+toCents("0.2") = 30`, `splitInstallments(1000,3) = [333,333,334]`, `addMonths("2026-12",1) = "2027-01"`, `monthDiff`, `clampDay("2027-02",31)` | `ensureSchema` duas vezes sem erro; `runOnce` executa uma vez; `expenseStatus` (balanceApplied, paid, data ≤ hoje) |
+| 1 | `getMonthSummary` puro: saldo real ignora cartões e contas sem saldo | usuário A não vê dados de B em `planning.*` |
+| 2 | `netSalaryFor` (modo net e gross, desconto termina → valor liberado; desconto novo), consignado sem término gera alerta, vale fora do saldo | CRUD de deduções/receitas; `markReceived` com `adjustBalance` altera saldo e `unmarkReceived` estorna; nenhuma despesa criada por desconto |
+| 3 | `occurrencesFor` (início, fim, skip), `groupStatus` (restante, liberado), parse de quantity | `getByMonth` duas vezes (e em paralelo) materializa 1 vez; não materializa além do próximo mês; `generateInstallments` idempotente; `update scope thisAndFuture` em parcela e em recorrência (divisão); `delete this` em recorrência não rematerializa; backfill de `bankId` e de parcelas com duplicatas (nada apagado, índice único válido); `create` com `quantity` de app antigo liga o grupo |
+| 4 | `invoiceCompetence` (antes/no/depois do fechamento, `dueDay < closingDay`, fevereiro, dia 31), `invoiceStatus`, `availableLimit` com parcelas futuras e estornos | `payInvoice` total e parcial: saldo da conta de pagamento cai, nenhuma despesa nova, `clientRequestId` repetido não duplica; `deletePayment` estorna; `importPreview` com PDF de exemplo sintético (gerado no teste, sem dados reais) não grava nada; `importConfirm` duas vezes não duplica; `bank.getById` de outro usuário → null |
+| 5 | `projectMonths`: R1 (crédito só pela fatura), R2 (orçamento variável só o restante), R3 (materializada não duplica regra), R4, R5, R6; mês corrente ignora efetivos; 36 meses; determinismo (mesmo snapshot → mesmo resultado); `computeAlerts` | `getProjection({ months: 37 })` rejeitado; snapshot completo do banco bate com cenário montado à mão |
+| 6 | `resolveBudget` (padrão × ajuste, total 0 = não definido), fórmulas de limite seguro/diário/semanal no 1º e no último dia do mês, excedido | backfill de padrões; `updateMonth` não apaga padrão |
+| 7 | `goalProgress`, meta mensal automática, invariantes de reserva | `contribute` acima do saldo livre é rejeitado; mesmo saldo em duas metas é rejeitado; aporte não aparece em `expense.getByMonth` nem em categorias; transferência entre contas em transação |
+| 8 | `applyScenario` não muta o snapshot original; compra 10x no crédito cai nas faturas certas; veredito | `simulation.run` não altera nenhuma tabela (contagem de linhas antes/depois) |
+| 9 | validação zod dos argumentos das tools; tool ignora `userId` vindo do modelo | `invokeLLM` mockado com `tool_calls` → executa tool → resposta final; limite de 5 rodadas; nenhuma mutação após o chat |
+
+Antes de cada commit: `pnpm check`, `pnpm lint`, `pnpm test` (com `TEST_DATABASE_URL`), `pnpm build`.
+
+---
+
+## 13. Registro de decisões
+
+| Data | Decisão | Motivo |
+|---|---|---|
+| 02/12/2026 | Colunas novas em `numeric(12,2)`, cálculo em centavos inteiros | Compatível com as colunas `numeric(10,2)` existentes; conversão exata por string |
+| 02/12/2026 | Estornos em `card_credits`, não como despesa negativa | Preserva `SUM(expenses.value)` em histórico/categorias/exportação e a validação `positive()` |
+| 02/12/2026 | Parcelas materializadas na criação; recorrências sob demanda (até o próximo mês) | Parcelas são finitas e comprometem limite; recorrências são abertas |
+| 02/12/2026 | Desconto em folha só ajusta o líquido, nunca vira saída | Evita contar duas vezes com o salário líquido |
+| 02/12/2026 | `incomes.other` continua como renda recorrente virtual, sem backfill para `revenues` | Evita contagem dupla e migração arriscada |
+| 02/12/2026 | Competência da fatura = mês do vencimento; `expenses.month` mantém o significado atual | Compatibilidade com as listas mensais; `invoiceMonth` separa o conceito |
+| 02/12/2026 | Mês corrente: despesa não-crédito com data ≤ hoje é efetiva (já está no saldo informado) | O saldo é manual; heurística determinística e documentada |
+| 02/12/2026 | `unpdf` para PDF | ESM, sem nativos, compatível com `esbuild --packages=external` |
+| 02/12/2026 | Ganhos Uber fora da projeção | Escopo; registrar como pendência |
+| 02/12/2026 | Plano alinhado ao código já entregue em paralelo: `shared/money.ts` (API em reais na borda, `splitInstallments` com resto na última parcela), `runOnce`/`app_migrations(name)`, `pgSslOption` em `server/db.ts`, saldo via `server/bank-balance.ts` + `expenses.balanceApplied` | Evitar duas utilidades para o mesmo fim |
