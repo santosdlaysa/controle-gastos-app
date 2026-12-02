@@ -210,6 +210,7 @@ function dataAlerts(s: FinanceSnapshot, current: Competence): Alert[] {
   // Mesma compra parcelada lançada mais de uma vez (nome, nº de parcelas, valor e término iguais)
   const seen = new Map<string, { name: string; total: number; cents: Cents; count: number; groupId: string }>();
   for (const g of groupStatuses(s.installments, current)) {
+    if (g.endMonth < current) continue; // já terminou (só está no snapshot pelo valor liberado)
     const key = [g.name.trim().toLowerCase(), g.total, g.installmentCents, g.endMonth, g.bank ?? ""].join("|");
     const prev = seen.get(key);
     if (prev) prev.count += 1;

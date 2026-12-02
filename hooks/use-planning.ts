@@ -14,7 +14,6 @@ export function useProjection(months: number) {
     loading: query.isLoading,
     fetching: query.isFetching,
     isError: query.isError,
-    refetch: query.refetch,
   };
 }
 

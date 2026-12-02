@@ -98,6 +98,24 @@ describeDb("planejamento (router planning)", () => {
     expect(onlyM1.map((a) => a.code)).toContain("negative_balance");
   });
 
+  it("parcelamento que terminou no mês passado libera o valor no mês atual", async () => {
+    const PREV = addMonths(NOW, -1);
+    // 3x de R$ 300, da parcela 1 em PREV − 2 até a 3 em PREV
+    await api.expense.create({
+      name: "Geladeira", category: "casa", value: 300, date: `${addMonths(NOW, -3)}-10T12:00:00.000Z`, month: addMonths(NOW, -3),
+      expenseType: "fixed", installments: { total: 3, current: 1, amountMode: "perInstallment" },
+    });
+    await api.expense.create({
+      name: "Sofá", category: "casa", value: 200, date: `${PREV}-10T12:00:00.000Z`, month: PREV,
+      expenseType: "fixed", installments: { total: 2, current: 1, amountMode: "perInstallment" },
+    });
+    const p = await api.planning.getProjection({ months: 2 });
+    expect(p.months[0].freed).toEqual([expect.objectContaining({ kind: "installment", description: "Geladeira", amountCents: 30_000 })]);
+    // O Sofá termina no mês atual: libera no seguinte
+    expect(p.months[1].freed).toEqual([expect.objectContaining({ kind: "installment", description: "Sofá", amountCents: 20_000 })]);
+    expect(p.months.map((m) => m.debtRemainingCents)).toEqual([0, 0]);
+  });
+
   it("usuário só vê os próprios dados", async () => {
     await api.bank.create({ name: "Conta", debitBalance: 5000 });
     await api.recurrence.create({ name: "Aluguel", category: "moradia", amountCents: 200_000, startMonth: NOW });

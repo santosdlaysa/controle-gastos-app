@@ -333,7 +333,10 @@ export type FinanceSnapshot = {
   recurrences: Recurrence[];
   /** "recurrenceId|mês" pulados. */
   recurrenceSkips: ReadonlySet<string>;
-  /** Parcelas dos parcelamentos que terminam em fromMonth ou depois (todas as competências). */
+  /**
+   * Parcelas dos parcelamentos que terminam em fromMonth − 1 ou depois (todas as
+   * competências): o que terminou no mês anterior aparece no valor liberado do mês atual.
+   */
   installments: InstallmentRow[];
   invoices: SnapshotInvoice[];
   /** Orçamento resolvido de cada competência projetada. */

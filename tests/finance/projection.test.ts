@@ -622,3 +622,46 @@ describe("computeAlerts: orçamento e dados", () => {
     expect(computeAlerts(s, projectMonths(s, M, 3), null)).toEqual([]);
   });
 });
+
+describe("projeção: dívidas que terminaram no mês anterior", () => {
+  // Parcelamento de 3x que terminou em nov/2026 (mês anterior ao atual)
+  const ended = (id: number, group: string, n: number, month: string): InstallmentRow => ({
+    id,
+    name: "Geladeira",
+    month,
+    valueCents: 30_000,
+    paid: false,
+    installmentGroupId: group,
+    installmentNumber: n,
+    installmentTotal: 3,
+    installmentEndMonth: "2026-11",
+    bank: null,
+    paymentType: "debit",
+  });
+
+  it("o mês atual mostra o valor liberado de parcelamento e de empréstimo, sem dívida nem alerta de duplicidade", () => {
+    const s = snapshot(
+      {
+        // Dois parcelamentos idênticos já terminados: não são mais "possível duplicidade"
+        installments: [
+          ended(1, "a", 1, "2026-09"), ended(2, "a", 2, "2026-10"), ended(3, "a", 3, "2026-11"),
+          ended(4, "b", 1, "2026-09"), ended(5, "b", 2, "2026-10"), ended(6, "b", 3, "2026-11"),
+        ],
+        recurrences: [rec({ id: 9, name: "Empréstimo", amountCents: 100_000, startMonth: "2026-06", endMonth: "2026-11" })],
+      },
+      2,
+    );
+    const months = projectMonths(s, M, 2);
+    expect(months[0].freed).toEqual([
+      { kind: "installment", refId: "a", description: "Geladeira", amountCents: 30_000 },
+      { kind: "installment", refId: "b", description: "Geladeira", amountCents: 30_000 },
+      { kind: "recurrence", refId: 9, description: "Empréstimo", amountCents: 100_000 },
+    ]);
+    expect(months[0].freedCents).toBe(160_000);
+    expect(months[1].freed).toEqual([]);
+    expect(months.map((m) => m.debtRemainingCents)).toEqual([0, 0]);
+    const codes = computeAlerts(s, months, null).map((a) => a.code);
+    expect(codes).not.toContain("possible_duplicate_installments");
+    expect(codes).not.toContain("installment_ending"); // liberado no mês atual = terminou no mês passado
+  });
+});

@@ -89,7 +89,8 @@ export async function loadSnapshot(db: Db, userId: number, today: string, count:
       .from(expenses)
       .where(and(eq(expenses.userId, userId), gte(expenses.month, addMonths(current, -2)), lte(expenses.month, expensesTo))),
     loadRecurrences(db, userId),
-    loadOpenInstallmentRows(db, userId, current),
+    // Desde o mês anterior: um parcelamento que terminou nele libera o valor no mês atual
+    loadOpenInstallmentRows(db, userId, addMonths(current, -1)),
     loadResolvedBudgets(db, userId, months),
     loadGoals(db, userId),
     loadContributions(db, userId),
