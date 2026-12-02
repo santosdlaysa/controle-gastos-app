@@ -1,144 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { computeAlerts } from "../../server/finance/alerts";
 import { cashPosition, currentBudgetStatus, MAX_PROJECTION_MONTHS, projectMonths, realBalanceCents } from "../../server/finance/projection";
-import type {
-  Deduction,
-  FinanceSnapshot,
-  Goal,
-  IncomeProfile,
-  InstallmentRow,
-  ProjectionMonth,
-  Recurrence,
-  ResolvedBudget,
-  Revenue,
-  SnapshotBank,
-  SnapshotExpense,
-  SnapshotInvoice,
-} from "../../server/finance/types";
+import type { Deduction, FinanceSnapshot, Goal, InstallmentRow, ProjectionMonth } from "../../server/finance/types";
 import { monthRange } from "../../shared/competence";
+import { bank, budgetFor, expense, M, profile, rec, revenue, snapshot } from "../helpers/finance";
 
 /**
  * Projeção (docs/PLANO-EVOLUCAO.md, 5.2) e alertas (5.3): funções puras
  * sobre um snapshot montado à mão. Hoje = 10/12/2026.
  */
-
-const TODAY = "2026-12-10";
-const M = "2026-12";
-
-const bank = (over: Partial<SnapshotBank>): SnapshotBank => ({
-  id: 1,
-  name: "Conta",
-  isCard: false,
-  isCredit: false,
-  balanceCents: null,
-  balanceUpdatedAt: null,
-  creditLimitCents: null,
-  availableLimitCents: null,
-  ...over,
-});
-
-const expense = (over: Partial<SnapshotExpense>): SnapshotExpense => ({
-  id: 1,
-  name: "Despesa",
-  category: "outros",
-  month: M,
-  date: "2026-12-20",
-  valueCents: 1_000,
-  paid: false,
-  balanceApplied: false,
-  paidWithBenefit: false,
-  paymentType: "debit",
-  expenseType: "fixed",
-  bankId: null,
-  recurrenceId: null,
-  installmentNumber: null,
-  installmentTotal: null,
-  onCard: false,
-  ...over,
-});
-
-const rec = (over: Partial<Recurrence>): Recurrence => ({
-  id: 1,
-  name: "Academia",
-  category: "saude",
-  amountCents: 9_990,
-  amountIsEstimate: false,
-  dayOfMonth: 5,
-  startMonth: "2026-01",
-  endMonth: null,
-  paymentType: "debit",
-  paidWithBenefit: false,
-  bankId: null,
-  expenseType: "fixed",
-  active: true,
-  ...over,
-});
-
-const revenue = (over: Partial<Revenue>): Revenue => ({
-  id: 1,
-  description: "Receita",
-  kind: "extra",
-  amountCents: 10_000,
-  isEstimate: false,
-  isRestricted: false,
-  bankId: null,
-  competence: M,
-  expectedDate: null,
-  receivedDate: null,
-  receivedAmountCents: null,
-  balanceApplied: false,
-  startMonth: null,
-  endMonth: null,
-  dayOfMonth: null,
-  ...over,
-});
-
-const profile = (over: Partial<IncomeProfile> = {}): IncomeProfile => ({
-  salaryCents: 500_000,
-  valeCents: 0,
-  otherCents: 0,
-  grossSalaryCents: null,
-  salaryMode: "net",
-  netReferenceMonth: M,
-  salaryDay: 5,
-  salaryBankId: null,
-  benefitDay: null,
-  ...over,
-});
-
-const budgetFor = (month: string, variableBudgetCents: number | null = null, safetyMarginCents = 0): ResolvedBudget => ({
-  month,
-  totalBudgetCents: null,
-  totalSource: null,
-  variableBudgetCents,
-  variableSource: variableBudgetCents == null ? null : "default",
-  safetyMarginCents,
-  categories: [],
-});
-
-function snapshot(over: Partial<FinanceSnapshot> = {}, months = 12): FinanceSnapshot {
-  return {
-    today: TODAY,
-    fromMonth: M,
-    months,
-    banks: [bank({ balanceCents: 100_000 })],
-    income: null,
-    deductions: [],
-    revenues: [],
-    revenueReceipts: [],
-    incomeOverrides: {},
-    expenses: [],
-    recurrences: [],
-    recurrenceSkips: new Set(),
-    installments: [],
-    invoices: [],
-    budgets: monthRange(M, months).map((m) => budgetFor(m)),
-    goals: [],
-    contributions: [],
-    goalTargets: [],
-    ...over,
-  };
-}
 
 const at = (months: ProjectionMonth[], m: string) => months.find((x) => x.month === m)!;
 const sources = (pm: ProjectionMonth) => pm.lines.map((l) => `${l.source}:${l.description}:${l.amountCents}:${l.status}`);
