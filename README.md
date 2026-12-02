@@ -227,9 +227,11 @@ controle-gastos-app/
 - Listener de notificações do Nubank para captura automática de transações
 
 ### Assistente Financeiro (IA)
-- Chat com IA contextualizada nos dados do mês (despesas, receita, orçamento)
-- Respostas com insights, padrões de gastos e sugestões de economia
-- Acesso via aba dedicada "Assistente"
+- Chat na aba "Assistente" (`assistant.chat`), em português, com sugestões rápidas de perguntas
+- O modelo consulta os dados do usuário logado por ferramentas somente de leitura (`server/assistant/tools.ts`): resumo do mês, projeção, alertas, orçamento e limite seguro, despesas por categoria, faturas, dívidas/parcelas, metas e simulação de compra. Todos os valores vêm do serviço financeiro do servidor; o prompt proíbe inventar valores
+- Nada é gravado automaticamente: pedido de lançamento vira um rascunho que o usuário confirma no app (`expense.create`)
+- Limites: 6 mensagens por minuto e 30 por hora por usuário, 20 mensagens de histórico, 8.000 caracteres por mensagem
+- Provedor, modelo e chave por variáveis de ambiente (abaixo). Sem chave, a tela informa que o assistente está indisponível
 
 ### Perfil e Conta
 - Atualizar nome de usuário
@@ -320,6 +322,11 @@ Crie um arquivo `.env` na raiz do projeto com as seguintes variáveis:
 | `OWNER_OPEN_ID` | Não | OpenID do dono do app (recebe role `admin`) |
 | `PLUGGY_CLIENT_ID` | Não | Client ID da conta Pluggy |
 | `PLUGGY_CLIENT_SECRET` | Não | Client Secret da conta Pluggy |
+| `ASSISTANT_API_KEY` | Não | Chave do provedor de IA do assistente. Sem ela (e sem `BUILT_IN_FORGE_API_KEY`), o assistente fica indisponível |
+| `ASSISTANT_API_URL` | Não | Base de uma API compatível com o chat/completions da OpenAI. Aceita a base (`https://api.openai.com`), a base com versão (`https://openrouter.ai/api/v1`) ou o endpoint completo. Padrão: `BUILT_IN_FORGE_API_URL` ou `https://api.openai.com` |
+| `ASSISTANT_MODEL` | Não | Modelo com suporte a function calling. Padrão: `BUILT_IN_FORGE_MODEL` ou `gpt-4o-mini` |
+| `ASSISTANT_MAX_TOKENS` | Não | Máximo de tokens por resposta. Padrão: `1024` |
+| `ASSISTANT_SEND_THINKING` | Não | `true` envia o campo não padrão `thinking` (só para provedores que o aceitam). Padrão: desligado |
 
 ### Expo (cliente)
 
