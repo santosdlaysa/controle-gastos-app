@@ -303,6 +303,86 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
     // exatamente o que foi aplicado ao editar/excluir).
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "balanceApplied" boolean NOT NULL DEFAULT false`;
 
+    // ─── Fase 2: renda detalhada ───────────────────────────────────────────
+    // incomes continua com 1 linha por usuário. salary = líquido que cai na
+    // conta; vale = benefício restrito (fora do saldo); other = renda fixa.
+    await sql`ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "grossSalary" numeric(12,2)`;
+    await sql`ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "salaryMode" varchar(5) NOT NULL DEFAULT 'net'`;
+    await sql`ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "netReferenceMonth" varchar(7)`;
+    await sql`ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "salaryDay" smallint`;
+    await sql`ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "salaryBankId" integer`;
+    await sql`ALTER TABLE incomes ADD COLUMN IF NOT EXISTS "benefitDay" smallint`;
+    await runOnce("2026-12-incomes-netref", (tx) => tx`
+      UPDATE incomes SET "netReferenceMonth" = to_char("updatedAt", 'YYYY-MM')
+      WHERE "netReferenceMonth" IS NULL
+    `);
+
+    // Descontos em folha: nunca viram despesa, só alteram o salário líquido.
+    await sql`
+      CREATE TABLE IF NOT EXISTS payroll_deductions (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        description varchar(100) NOT NULL,
+        nature varchar(12) NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        "startMonth" varchar(7) NOT NULL,
+        "endMonth" varchar(7),
+        "installmentTotal" smallint,
+        status varchar(8) NOT NULL DEFAULT 'active',
+        notes varchar(255),
+        "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS payroll_deductions_user_idx ON payroll_deductions ("userId")`;
+
+    // Receitas recorrentes, extras e extraordinárias.
+    // "appliedBankId": conta em que o recebimento foi somado ao saldo (para
+    // estornar exatamente o que foi aplicado, mesmo se bankId mudar depois).
+    await sql`
+      CREATE TABLE IF NOT EXISTS revenues (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        description varchar(120) NOT NULL,
+        kind varchar(14) NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        "isEstimate" boolean NOT NULL DEFAULT false,
+        "isRestricted" boolean NOT NULL DEFAULT false,
+        "bankId" integer,
+        competence varchar(7),
+        "expectedDate" date,
+        "receivedDate" date,
+        "receivedAmount" numeric(12,2),
+        "appliedBankId" integer,
+        "startMonth" varchar(7),
+        "endMonth" varchar(7),
+        "dayOfMonth" smallint,
+        "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`ALTER TABLE revenues ADD COLUMN IF NOT EXISTS "appliedBankId" integer`;
+    await sql`CREATE INDEX IF NOT EXISTS revenues_user_idx ON revenues ("userId")`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS revenue_receipts (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        "revenueId" integer NOT NULL,
+        competence varchar(7) NOT NULL,
+        "receivedDate" date NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        "appliedBankId" integer,
+        "createdAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`ALTER TABLE revenue_receipts ADD COLUMN IF NOT EXISTS "appliedBankId" integer`;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS revenue_receipts_rev_comp_idx
+      ON revenue_receipts ("revenueId", competence)
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS revenue_receipts_user_idx ON revenue_receipts ("userId")`;
+
     console.log("[db-migrate] Schema OK");
   } catch (err) {
     console.error("[db-migrate] Falha ao aplicar schema:", err);

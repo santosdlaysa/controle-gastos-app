@@ -11,6 +11,7 @@ import {
 } from "../drizzle/schema";
 import { addMonths, parseQuantity } from "../shared/expense-utils";
 import { fromCents, toCents } from "../shared/money";
+import { todayISO } from "../shared/competence";
 import { adjustDebitBalance, isDebitWithBank } from "./bank-balance";
 import { getDb, type Db, type DbTx } from "./db";
 
@@ -364,18 +365,29 @@ export async function getIncome(userId: number) {
   return result.length > 0 ? result[0] : null;
 }
 
+/**
+ * Grava salário/vale/outros (income.update e migração). Quando o líquido
+ * (salary) muda, netReferenceMonth passa a ser o mês atual: é a competência
+ * em que o líquido informado já reflete os descontos em folha ativos.
+ */
 export async function upsertIncome(
   userId: number,
   data: { salary: string; vale: string; other: string },
+  currentMonth: string = todayISO().slice(0, 7),
 ): Promise<void> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   await db
     .insert(incomes)
-    .values({ userId, ...data })
+    .values({ userId, ...data, netReferenceMonth: currentMonth })
     .onConflictDoUpdate({
       target: incomes.userId,
-      set: { ...data, updatedAt: new Date() },
+      set: {
+        ...data,
+        netReferenceMonth: sql`CASE WHEN ${incomes.salary} IS DISTINCT FROM excluded.salary
+          OR ${incomes.netReferenceMonth} IS NULL THEN ${currentMonth} ELSE ${incomes.netReferenceMonth} END`,
+        updatedAt: new Date(),
+      },
     });
 }
 

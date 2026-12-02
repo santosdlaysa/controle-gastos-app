@@ -1,4 +1,4 @@
-import { boolean, index, integer, numeric, pgEnum, pgTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { boolean, date, index, integer, numeric, pgEnum, pgTable, smallint, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 
 // ─── Banks ────────────────────────────────────────────────────────────────────
 
@@ -131,10 +131,103 @@ export const incomes = pgTable("incomes", {
   vale: numeric("vale", { precision: 10, scale: 2 }).default("0"),
   other: numeric("other", { precision: 10, scale: 2 }).default("0"),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  /** Salário bruto (usado quando salaryMode = 'gross'). */
+  grossSalary: numeric("grossSalary", { precision: 12, scale: 2 }),
+  /** 'net': o usuário informa o líquido; 'gross': líquido = bruto − descontos em folha. */
+  salaryMode: varchar("salaryMode", { length: 5 }).default("net").notNull(),
+  /** Competência em que o líquido (salary) foi informado. */
+  netReferenceMonth: varchar("netReferenceMonth", { length: 7 }),
+  salaryDay: smallint("salaryDay"),
+  salaryBankId: integer("salaryBankId"),
+  benefitDay: smallint("benefitDay"),
 });
 
 export type DbIncome = typeof incomes.$inferSelect;
 export type InsertIncome = typeof incomes.$inferInsert;
+
+// ─── payroll_deductions ───────────────────────────────────────────────────────
+
+export const DEDUCTION_NATURES = ["consignado", "inss", "ir", "plano", "outro"] as const;
+export const DEDUCTION_STATUSES = ["active", "paused", "ended"] as const;
+
+/** Descontos em folha: só alteram o salário líquido, nunca viram despesa. */
+export const payrollDeductions = pgTable(
+  "payroll_deductions",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    description: varchar("description", { length: 100 }).notNull(),
+    nature: varchar("nature", { length: 12 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    startMonth: varchar("startMonth", { length: 7 }).notNull(),
+    /** NULL = sem término (consignado: "término pendente"). */
+    endMonth: varchar("endMonth", { length: 7 }),
+    installmentTotal: smallint("installmentTotal"),
+    status: varchar("status", { length: 8 }).default("active").notNull(),
+    notes: varchar("notes", { length: 255 }),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  },
+  (t) => [index("payroll_deductions_user_idx").on(t.userId)],
+);
+
+export type DbPayrollDeduction = typeof payrollDeductions.$inferSelect;
+
+// ─── revenues / revenue_receipts ──────────────────────────────────────────────
+
+export const REVENUE_KINDS = ["recurring", "extra", "extraordinary"] as const;
+
+export const revenues = pgTable(
+  "revenues",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    description: varchar("description", { length: 120 }).notNull(),
+    kind: varchar("kind", { length: 14 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    isEstimate: boolean("isEstimate").default(false).notNull(),
+    /** Benefício restrito: não entra no saldo bancário. */
+    isRestricted: boolean("isRestricted").default(false).notNull(),
+    bankId: integer("bankId"),
+    /** extra/extraordinary: competência; recurring: NULL. */
+    competence: varchar("competence", { length: 7 }),
+    expectedDate: date("expectedDate", { mode: "string" }),
+    /** extra/extraordinary: preenchido = recebida (efetivo). */
+    receivedDate: date("receivedDate", { mode: "string" }),
+    receivedAmount: numeric("receivedAmount", { precision: 12, scale: 2 }),
+    /** Conta em que o recebimento foi somado ao saldo (NULL = não aplicado). */
+    appliedBankId: integer("appliedBankId"),
+    startMonth: varchar("startMonth", { length: 7 }),
+    endMonth: varchar("endMonth", { length: 7 }),
+    dayOfMonth: smallint("dayOfMonth"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  },
+  (t) => [index("revenues_user_idx").on(t.userId)],
+);
+
+export type DbRevenue = typeof revenues.$inferSelect;
+
+/** Recebimento de uma ocorrência (competência) de receita recorrente. */
+export const revenueReceipts = pgTable(
+  "revenue_receipts",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    revenueId: integer("revenueId").notNull(),
+    competence: varchar("competence", { length: 7 }).notNull(),
+    receivedDate: date("receivedDate", { mode: "string" }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    appliedBankId: integer("appliedBankId"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("revenue_receipts_rev_comp_idx").on(t.revenueId, t.competence),
+    index("revenue_receipts_user_idx").on(t.userId),
+  ],
+);
+
+export type DbRevenueReceipt = typeof revenueReceipts.$inferSelect;
 
 // ─── budgets ──────────────────────────────────────────────────────────────────
 

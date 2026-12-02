@@ -7,7 +7,10 @@ import { getDb } from "../../server/db";
 import { createTestUser, describeDb, fakeContext, setupTestDb, callerFor } from "../helpers/test-db";
 
 /** Tabelas com dados de usuário: ao criar uma nova, inclua aqui e em profile.deleteAccount. */
-const USER_TABLES = ["expenses", "incomes", "budgets", "category_budgets", "uber_earnings", "banks", "debtors", "user_categories"];
+const USER_TABLES = [
+  "expenses", "incomes", "budgets", "category_budgets", "uber_earnings", "banks", "debtors", "user_categories",
+  "payroll_deductions", "revenues", "revenue_receipts",
+];
 
 async function countRows(table: string, column: string, value: string | number) {
   const db = (await getDb())!;
@@ -38,6 +41,9 @@ describeDb("profile.deleteAccount", () => {
       await api.debtor.create({ name: "Devedor", totalOwed: 1 });
       await api.category.getAll(); // cria as categorias padrão
       await api.income.update({ salary: 1, vale: 0, other: 0 });
+      await api.income.upsertDeduction({ description: "Consignado", nature: "consignado", amountCents: 100, startMonth: "2026-01" });
+      const rec = await api.income.upsertRevenue({ description: "Aluguel", kind: "recurring", amountCents: 100, startMonth: "2026-01" });
+      await api.income.markReceived({ revenueId: rec.id, competence: "2026-01", receivedDate: "2026-01-05", amountCents: 100, adjustBalance: false });
       await api.budget.updateTotal({ month: "2026-01", totalBudget: 1 });
       await api.budget.updateCategories({ month: "2026-01", budgets: [{ category: "lazer", amount: 1 }] });
       await api.uberEarnings.create({ description: "Corrida", category: "corrida", entryType: "ganho", value: 1, date: "2026-01-01", month: "2026-01" });

@@ -13,6 +13,9 @@ import {
   debtors,
   userCategories,
   passwordResetTokens,
+  payrollDeductions,
+  revenues,
+  revenueReceipts,
 } from "../drizzle/schema";
 import { COOKIE_NAME } from "../shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
@@ -37,6 +40,9 @@ export const profileRouter = router({
       await db.transaction(async (tx) => {
         await tx.delete(expenses).where(eq(expenses.userId, userId));
         await tx.delete(incomes).where(eq(incomes.userId, userId));
+        await tx.delete(payrollDeductions).where(eq(payrollDeductions.userId, userId));
+        await tx.delete(revenueReceipts).where(eq(revenueReceipts.userId, userId));
+        await tx.delete(revenues).where(eq(revenues.userId, userId));
         await tx.delete(budgets).where(eq(budgets.userId, userId));
         await tx.delete(categoryBudgets).where(eq(categoryBudgets.userId, userId));
         await tx.delete(uberEarnings).where(eq(uberEarnings.userId, userId));

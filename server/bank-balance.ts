@@ -43,6 +43,25 @@ export async function adjustDebitBalance(
   return rows.length > 0;
 }
 
+/**
+ * Mesmo ajuste atômico de adjustDebitBalance, pela chave da conta. Usado
+ * pelos recebimentos de receita (income.markReceived / unmarkReceived).
+ * Retorna true se a conta existe, é do usuário e tem saldo definido.
+ */
+export async function adjustDebitBalanceById(
+  tx: DbTx,
+  userId: number,
+  bankId: number,
+  deltaCents: number,
+): Promise<boolean> {
+  const rows = await tx
+    .update(banks)
+    .set({ debitBalance: sql`${banks.debitBalance} + ${centsToDecimal(deltaCents)}::numeric` })
+    .where(and(eq(banks.userId, userId), eq(banks.id, bankId), isNotNull(banks.debitBalance)))
+    .returning({ id: banks.id });
+  return rows.length > 0;
+}
+
 export function isDebitWithBank(e: { paymentType?: string | null; bank?: string | null }): e is {
   paymentType: "debit";
   bank: string;
