@@ -1,0 +1,61 @@
+import { sql } from "drizzle-orm";
+import { expect, it } from "vitest";
+import { passwordResetTokens } from "../../drizzle/schema";
+import { COOKIE_NAME } from "../../shared/const";
+import { appRouter } from "../../server/routers";
+import { getDb } from "../../server/db";
+import { createTestUser, describeDb, fakeContext, setupTestDb, callerFor } from "../helpers/test-db";
+
+/** Tabelas com dados de usuário: ao criar uma nova, inclua aqui e em profile.deleteAccount. */
+const USER_TABLES = ["expenses", "incomes", "budgets", "category_budgets", "uber_earnings", "banks", "debtors", "user_categories"];
+
+async function countRows(table: string, column: string, value: string | number) {
+  const db = (await getDb())!;
+  const rows = await db.execute(sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)} WHERE ${sql.identifier(column)} = ${value}`);
+  return (rows as unknown as { n: number }[])[0].n;
+}
+
+describeDb("profile.deleteAccount", () => {
+  setupTestDb();
+
+  it("cobre todas as tabelas que têm userId", async () => {
+    const db = (await getDb())!;
+    const rows = (await db.execute(sql`
+      SELECT table_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name = 'userId' ORDER BY table_name
+    `)) as unknown as { table_name: string }[];
+    expect(rows.map((r) => r.table_name).sort()).toEqual([...USER_TABLES].sort());
+  });
+
+  it("apaga todos os dados do usuário e só dele", async () => {
+    const db = (await getDb())!;
+    const victim = await createTestUser();
+    const other = await createTestUser();
+
+    for (const user of [victim, other]) {
+      const api = callerFor(user);
+      await api.bank.create({ name: "Banco", debitBalance: 10 });
+      await api.debtor.create({ name: "Devedor", totalOwed: 1 });
+      await api.category.getAll(); // cria as categorias padrão
+      await api.income.update({ salary: 1, vale: 0, other: 0 });
+      await api.budget.updateTotal({ month: "2026-01", totalBudget: 1 });
+      await api.budget.updateCategories({ month: "2026-01", budgets: [{ category: "lazer", amount: 1 }] });
+      await api.uberEarnings.create({ description: "Corrida", category: "corrida", entryType: "ganho", value: 1, date: "2026-01-01", month: "2026-01" });
+      await api.expense.create({ name: "x", category: "outro", value: 1, date: "2026-01-01", month: "2026-01", bank: "Banco" });
+      await db.insert(passwordResetTokens).values({ email: user.email!, codeHash: "ab", expiresAt: new Date(Date.now() + 60_000) });
+    }
+
+    const { ctx, cleared } = fakeContext(victim);
+    await appRouter.createCaller(ctx).profile.deleteAccount();
+    expect(cleared).toContain(COOKIE_NAME);
+
+    for (const table of USER_TABLES) {
+      expect(await countRows(table, "userId", victim.id), table).toBe(0);
+      expect(await countRows(table, "userId", other.id), table).toBeGreaterThan(0);
+    }
+    expect(await countRows("users", "id", victim.id)).toBe(0);
+    expect(await countRows("users", "id", other.id)).toBe(1);
+    expect(await countRows("password_reset_tokens", "email", victim.email!)).toBe(0);
+    expect(await countRows("password_reset_tokens", "email", other.email!)).toBe(1);
+  });
+});

@@ -16,6 +16,7 @@
     "lint": "expo lint",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:db": "node scripts/test-db.mjs",
     "db:push": "node scripts/db-push.mjs",
     "android": "expo run:android",
     "ios": "expo run:ios",
