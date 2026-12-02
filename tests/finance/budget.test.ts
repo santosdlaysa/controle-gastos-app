@@ -223,8 +223,8 @@ describe("budgetStatus: limite seguro, diário e semanal", () => {
   });
 
   it("determinístico: mesma entrada, mesmo resultado", () => {
-    const args = [resolved({ variableBudgetCents: 77_777 }), [exp()], cash(), "2026-12-15"] as const;
-    expect(budgetStatus(...args)).toEqual(budgetStatus(...args));
+    const run = () => budgetStatus(resolved({ variableBudgetCents: 77_777 }), [exp()], cash(), "2026-12-15");
+    expect(run()).toEqual(run());
   });
 });
 

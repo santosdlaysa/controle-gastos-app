@@ -39,7 +39,12 @@ describeDb("isolamento entre usuários", () => {
     expect(await api.debtor.getAll()).toEqual([]);
     expect((await api.category.getAll()).some((c) => c.id === bobCategoryId)).toBe(false);
     expect(await api.income.get()).toBeNull();
-    expect(await api.budget.get({ month: MONTH })).toEqual({ budget: null, categoryBudgets: [] });
+    expect(await api.budget.get({ month: MONTH })).toMatchObject({
+      budget: null,
+      categoryBudgets: [],
+      resolved: { totalBudgetCents: null, variableBudgetCents: null, categories: [] },
+    });
+    expect(await api.budget.getStatus({ month: MONTH })).toMatchObject({ totalBudgetCents: null, totalSpentCents: 0, categories: [] });
     expect((await api.history.getSummaries()).monthlyData).toEqual([]);
   });
 
