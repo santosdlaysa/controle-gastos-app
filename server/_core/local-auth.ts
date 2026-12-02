@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual } from "crypto";
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import type { Express, Request, Response } from "express";
 import { users, passwordResetTokens } from "../../drizzle/schema";
 import { COOKIE_NAME, ONE_YEAR_MS } from "../../shared/const";
@@ -240,7 +240,23 @@ export function registerLocalAuthRoutes(app: Express) {
         .orderBy(desc(passwordResetTokens.createdAt), desc(passwordResetTokens.id))
         .limit(1);
 
-      if (!tokenRow || tokenRow.attempts >= MAX_RESET_ATTEMPTS) {
+      if (!tokenRow) {
+        rejectCode();
+        return;
+      }
+
+      // Reserva uma tentativa ANTES de comparar, de forma atômica: palpites
+      // concorrentes não conseguem passar de MAX_RESET_ATTEMPTS comparações.
+      // A última tentativa permitida já invalida o código se estiver errada.
+      const [reserved] = await db.update(passwordResetTokens)
+        .set({ attempts: sql`${passwordResetTokens.attempts} + 1` })
+        .where(and(
+          eq(passwordResetTokens.id, tokenRow.id),
+          isNull(passwordResetTokens.usedAt),
+          lt(passwordResetTokens.attempts, MAX_RESET_ATTEMPTS),
+        ))
+        .returning({ attempts: passwordResetTokens.attempts });
+      if (!reserved) {
         rejectCode();
         return;
       }
@@ -250,13 +266,11 @@ export function registerLocalAuthRoutes(app: Express) {
         : tokenRow.code === submitted; // tokens antigos, gravados em texto puro
 
       if (!matches) {
-        // Conta o erro de forma atômica e invalida o código ao atingir o limite
-        await db.update(passwordResetTokens)
-          .set({
-            attempts: sql`${passwordResetTokens.attempts} + 1`,
-            usedAt: sql`CASE WHEN ${passwordResetTokens.attempts} + 1 >= ${MAX_RESET_ATTEMPTS} THEN now() ELSE ${passwordResetTokens.usedAt} END`,
-          })
-          .where(eq(passwordResetTokens.id, tokenRow.id));
+        if (reserved.attempts >= MAX_RESET_ATTEMPTS) {
+          await db.update(passwordResetTokens)
+            .set({ usedAt: now })
+            .where(and(eq(passwordResetTokens.id, tokenRow.id), isNull(passwordResetTokens.usedAt)));
+        }
         rejectCode();
         return;
       }
@@ -290,7 +304,8 @@ export function registerLocalAuthRoutes(app: Express) {
   app.post("/api/auth/login", loginLimiter, async (req: Request, res: Response) => {
     const { email, password } = req.body ?? {};
 
-    if (!email || !password) {
+    // Só strings: um array em "email" escaparia do limite por e-mail do rate limit
+    if (!email || !password || typeof email !== "string" || typeof password !== "string") {
       res.status(400).json({ error: "Email e senha são obrigatórios." });
       return;
     }
@@ -302,7 +317,7 @@ export function registerLocalAuthRoutes(app: Express) {
     }
 
     try {
-      const normalizedEmail = String(email).toLowerCase().trim();
+      const normalizedEmail = email.toLowerCase().trim();
 
       const [found] = await db
         .select()
@@ -315,7 +330,7 @@ export function registerLocalAuthRoutes(app: Express) {
         return;
       }
 
-      const valid = await verifyPassword(String(password), found.passwordHash);
+      const valid = await verifyPassword(password, found.passwordHash);
       if (!valid) {
         res.status(401).json({ error: "Email ou senha incorretos." });
         return;

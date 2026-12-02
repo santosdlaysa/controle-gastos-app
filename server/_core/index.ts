@@ -9,7 +9,7 @@ import { registerLocalAuthRoutes } from "./local-auth";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { ensureSchema } from "../db-migrate";
-import { corsMiddleware, parseCorsOrigins } from "./cors";
+import { corsMiddleware, parseCorsOrigins, rejectNonJsonTrpcMutations } from "./cors";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -60,6 +60,7 @@ async function startServer() {
 
   app.use(
     "/api/trpc",
+    rejectNonJsonTrpcMutations,
     createExpressMiddleware({
       router: appRouter,
       createContext,

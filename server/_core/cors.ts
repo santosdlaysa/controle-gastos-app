@@ -39,3 +39,26 @@ export function corsMiddleware(opts: { allowedOrigins: string[]; isDevelopment: 
     next();
   };
 }
+
+/**
+ * Proteção contra CSRF no /api/trpc. O CORS só impede a LEITURA da resposta:
+ * um formulário de outro site (multipart/form-data, text/plain ou
+ * x-www-form-urlencoded) é uma requisição "simples", sem preflight, e chega
+ * ao servidor com o cookie de sessão (sameSite "none" em HTTPS). O tRPC
+ * aceita multipart e octet-stream e executaria mutações sem input, como
+ * profile.deleteAccount. O app sempre envia application/json, que exige
+ * preflight (recusado para origens fora da lista), então qualquer outro tipo
+ * é rejeitado com 415.
+ */
+export function rejectNonJsonTrpcMutations(req: Request, res: Response, next: NextFunction) {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+    next();
+    return;
+  }
+  const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+  if (!contentType.startsWith("application/json")) {
+    res.status(415).json({ error: "Content-Type deve ser application/json." });
+    return;
+  }
+  next();
+}

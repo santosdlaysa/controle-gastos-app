@@ -18,6 +18,11 @@ function hit(key: string, max: number, windowMs: number, now: number): number | 
   let bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     if (buckets.size >= MAX_BUCKETS) prune(now);
+    // Ainda cheio (ataque com muitas chaves): descarta as mais antigas
+    for (const oldest of buckets.keys()) {
+      if (buckets.size < MAX_BUCKETS) break;
+      buckets.delete(oldest);
+    }
     bucket = { count: 0, resetAt: now + windowMs };
     buckets.set(key, bucket);
   }
@@ -34,6 +39,11 @@ function prune(now: number) {
 /** Zera todos os contadores (usado pelos testes). */
 export function resetRateLimits(): void {
   buckets.clear();
+}
+
+/** Quantidade de contadores em memória (usado pelos testes). */
+export function rateLimitBucketCount(): number {
+  return buckets.size;
 }
 
 export type RateLimitOptions = {
@@ -54,7 +64,9 @@ export function rateLimit(opts: RateLimitOptions) {
     const email = typeof rawEmail === "string" ? rawEmail.toLowerCase().trim() : "";
 
     const ipWait = hit(`${opts.name}:ip:${ip}`, opts.maxPerIp, opts.windowMs, now);
-    const emailWait = email ? hit(`${opts.name}:email:${email}`, opts.maxPerEmail, opts.windowMs, now) : null;
+    // IP já bloqueado: não cria contador por e-mail (evita encher a memória
+    // com e-mails aleatórios vindos de um mesmo IP)
+    const emailWait = email && ipWait == null ? hit(`${opts.name}:email:${email}`, opts.maxPerEmail, opts.windowMs, now) : null;
     const wait = Math.max(ipWait ?? 0, emailWait ?? 0);
 
     if (ipWait != null || emailWait != null) {
