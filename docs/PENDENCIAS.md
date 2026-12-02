@@ -1,6 +1,9 @@
 # Orgenyx: o que ainda falta
 
 > Situação em 02/12/2026, ao fim da Fase 10. O detalhamento de cada fase, os testes e o roteiro de teste manual completo estão em `docs/RELATORIO-EVOLUCAO.md`.
+>
+> **Validação final:** `pnpm test` com 430 testes passando e 0 falhas; `pnpm build` OK; bundles web, Android e iOS gerados.
+> As três branches foram enviadas ao GitHub, **sem merge e sem deploy**.
 
 ## 1. Andamento das fases
 
@@ -48,7 +51,7 @@ As fases rodam em sequência e cada uma passa por um agente que implementa e out
 |---|---|---|
 | Render (API) | `CORS_ORIGINS` | Lista de origens permitidas, separadas por vírgula. Inclua o domínio do app web e o do painel |
 | Render (API) | `RESEND_API_KEY`, `RESEND_FROM` | Sem elas a recuperação de senha não envia e-mail. O remetente atual, `onboarding@resend.dev`, só entrega para o dono da conta Resend |
-| Render (API) | Provedor, modelo e chave do LLM | Necessários para o Assistente IA (Fase 9). Os nomes exatos vão constar no `README.md` ao final |
+| Render (API) | `ASSISTANT_API_KEY` (opcionais: `ASSISTANT_API_URL`, `ASSISTANT_MODEL`) | Assistente IA (Fase 9). Sem a chave, a tela mostra "indisponível" |
 | Render (API) | `OWNER_OPEN_ID` | Define qual usuário é admin |
 | Painel web | `ADMIN_SESSION_SECRET` | Nova. Usada para assinar a sessão do painel |
 | Painel web | `API_TOKEN` | Gerar de novo com o `OWNER_OPEN_ID` |
@@ -56,7 +59,7 @@ As fases rodam em sequência e cada uma passa por um agente que implementa e out
 
 ### Outros pontos antes do deploy
 - [ ] Revisar o `docs/RELATORIO-EVOLUCAO.md` e o diff de cada branch.
-- [ ] Fazer o merge de `feat/planejamento-financeiro` em `newapp`/`main` e enviar as três branches. **Nada foi enviado ainda.**
+- [ ] Fazer o merge (ou abrir PR) de `feat/planejamento-financeiro` em `newapp`/`main`, de `fix/seguranca-admin` no painel web e de `fix/remover-credenciais` no Java. As três branches **já estão no GitHub**; nenhum merge foi feito.
 - [ ] Atualizar a versão. O `app.config.ts` está em 2.1.2 e o `package.json` em 2.0.0. Por mudar o schema e as telas, isto deve ser pelo menos uma 2.2.0.
 - [ ] Mudanças nativas, como `expo-document-picker` para a importação de PDF, exigem um build novo. Um EAS Update (OTA) não basta: o `runtimeVersion` segue a versão do app.
 
