@@ -383,6 +383,103 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
     `;
     await sql`CREATE INDEX IF NOT EXISTS revenue_receipts_user_idx ON revenue_receipts ("userId")`;
 
+    // ─── Fase 3: recorrência e parcelas ────────────────────────────────────
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "bankId" integer`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentGroupId" varchar(36)`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentNumber" smallint`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentTotal" smallint`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "installmentEndMonth" varchar(7)`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "recurrenceId" integer`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "paidWithBenefit" boolean NOT NULL DEFAULT false`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "invoiceMonth" varchar(7)`;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS expenses_installment_idx
+      ON expenses ("installmentGroupId", "installmentNumber") WHERE "installmentGroupId" IS NOT NULL
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS expenses_recurrence_month_idx
+      ON expenses ("recurrenceId", month) WHERE "recurrenceId" IS NOT NULL
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS expenses_user_month_idx ON expenses ("userId", month)`;
+    await sql`CREATE INDEX IF NOT EXISTS expenses_user_bank_idx ON expenses ("userId", "bankId")`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS expense_recurrences (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        name varchar(255) NOT NULL,
+        category varchar(100) NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        "amountIsEstimate" boolean NOT NULL DEFAULT false,
+        "dayOfMonth" smallint,
+        "startMonth" varchar(7) NOT NULL,
+        "endMonth" varchar(7),
+        "paymentType" payment_type,
+        "paidWithBenefit" boolean NOT NULL DEFAULT false,
+        "bankId" integer,
+        "expenseType" expense_type NOT NULL DEFAULT 'fixed',
+        active boolean NOT NULL DEFAULT true,
+        "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS expense_recurrences_user_idx ON expense_recurrences ("userId")`;
+    // "Excluir só esta" ocorrência: o mês não volta a ser materializado
+    await sql`
+      CREATE TABLE IF NOT EXISTS expense_recurrence_skips (
+        "recurrenceId" integer NOT NULL,
+        month varchar(7) NOT NULL,
+        PRIMARY KEY ("recurrenceId", month)
+      )
+    `;
+
+    // Liga as despesas à conta pelo id (o texto "bank" continua gravado)
+    await runOnce("2026-12-expenses-bankid", (tx) => tx`
+      UPDATE expenses e SET "bankId" = b.id
+      FROM banks b
+      WHERE e."bankId" IS NULL AND e.bank IS NOT NULL AND b."userId" = e."userId" AND b.name = e.bank
+    `);
+
+    // Parcelas antigas ("n/m" em quantity) ganham grupo estável. O id do grupo
+    // é determinístico (mesma fórmula de expense-db.ts#resolveInstallmentGroup).
+    // Duplicatas (mesmo grupo e mesmo n): só a de menor id recebe os campos;
+    // as demais ficam sem grupo. Nada é apagado.
+    await runOnce("2026-12-expenses-installments", (tx) => tx`
+      WITH parsed AS (
+        SELECT id, "userId", name, bank, month,
+          (regexp_match(quantity, '^\\s*(\\d{1,3})\\s*/\\s*(\\d{1,3})\\s*$'))[1]::int AS n,
+          (regexp_match(quantity, '^\\s*(\\d{1,3})\\s*/\\s*(\\d{1,3})\\s*$'))[2]::int AS m
+        FROM expenses
+        WHERE "installmentGroupId" IS NULL
+          AND quantity ~ '^\\s*\\d{1,3}\\s*/\\s*\\d{1,3}\\s*$'
+          AND month ~ '^\\d{4}-(0[1-9]|1[0-2])$'
+      ),
+      valid AS (
+        SELECT *, to_char(to_date(month || '-01', 'YYYY-MM-DD') - make_interval(months => n - 1), 'YYYY-MM') AS start_month
+        FROM parsed WHERE n >= 1 AND n <= m
+      ),
+      keyed AS (
+        SELECT *, md5("userId"::text || '|' || lower(trim(name)) || '|' || m::text || '|' || start_month || '|' || coalesce(bank, '')) AS h
+        FROM valid
+      ),
+      grouped AS (
+        SELECT *,
+          substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-' || substr(h, 13, 4) || '-' || substr(h, 17, 4) || '-' || substr(h, 21, 12) AS gid,
+          ROW_NUMBER() OVER (PARTITION BY h, n ORDER BY id) AS rn
+        FROM keyed
+      )
+      UPDATE expenses e SET
+        "installmentGroupId" = g.gid,
+        "installmentNumber" = g.n,
+        "installmentTotal" = g.m,
+        "installmentEndMonth" = to_char(to_date(g.start_month || '-01', 'YYYY-MM-DD') + make_interval(months => g.m - 1), 'YYYY-MM')
+      FROM grouped g
+      WHERE e.id = g.id AND g.rn = 1
+        AND NOT EXISTS (
+          SELECT 1 FROM expenses x WHERE x."installmentGroupId" = g.gid AND x."installmentNumber" = g.n
+        )
+    `);
+
     console.log("[db-migrate] Schema OK");
   } catch (err) {
     console.error("[db-migrate] Falha ao aplicar schema:", err);

@@ -123,7 +123,7 @@ export const pluggyRouter = router({
     .mutation(async ({ ctx, input }) => {
       await assertItemOwnership(input.itemId, ctx.user.id);
       const accounts = await getAccounts(input.itemId);
-      const toInsert: Parameters<typeof bulkCreateExpenses>[0] = [];
+      const toInsert: Parameters<typeof bulkCreateExpenses>[1] = [];
 
       for (const account of accounts) {
         const transactions = await getTransactions(account.id, input.from, input.to);
@@ -135,7 +135,6 @@ export const pluggyRouter = router({
           const category = mapPluggyCategory(t.category);
 
           toInsert.push({
-            userId: ctx.user.id,
             clientId: `pluggy_${t.id}`,
             name: t.merchant?.name || t.description,
             category,
@@ -149,7 +148,7 @@ export const pluggyRouter = router({
         }
       }
 
-      await bulkCreateExpenses(toInsert);
+      await bulkCreateExpenses(ctx.user.id, toInsert);
 
       return {
         added: toInsert.length,

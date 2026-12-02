@@ -9,7 +9,7 @@ import { createTestUser, describeDb, fakeContext, setupTestDb, callerFor } from 
 /** Tabelas com dados de usuário: ao criar uma nova, inclua aqui e em profile.deleteAccount. */
 const USER_TABLES = [
   "expenses", "incomes", "budgets", "category_budgets", "uber_earnings", "banks", "debtors", "user_categories",
-  "payroll_deductions", "revenues", "revenue_receipts",
+  "payroll_deductions", "revenues", "revenue_receipts", "expense_recurrences",
 ];
 
 async function countRows(table: string, column: string, value: string | number) {
@@ -48,6 +48,9 @@ describeDb("profile.deleteAccount", () => {
       await api.budget.updateCategories({ month: "2026-01", budgets: [{ category: "lazer", amount: 1 }] });
       await api.uberEarnings.create({ description: "Corrida", category: "corrida", entryType: "ganho", value: 1, date: "2026-01-01", month: "2026-01" });
       await api.expense.create({ name: "x", category: "outro", value: 1, date: "2026-01-01", month: "2026-01", bank: "Banco" });
+      const recurrence = await api.recurrence.create({ name: "Academia", category: "saude", amountCents: 9_990, startMonth: "2026-01" });
+      const [occurrence] = (await api.expense.getByMonth({ month: "2026-02" })).filter((e) => e.recurrenceId === recurrence.id);
+      await api.expense.delete({ id: occurrence.id }); // grava um mês pulado
       await db.insert(passwordResetTokens).values({ email: user.email!, codeHash: "ab", expiresAt: new Date(Date.now() + 60_000) });
     }
 
@@ -59,6 +62,12 @@ describeDb("profile.deleteAccount", () => {
       expect(await countRows(table, "userId", victim.id), table).toBe(0);
       expect(await countRows(table, "userId", other.id), table).toBeGreaterThan(0);
     }
+    const recurrenceIds = async (userId: number) =>
+      (await db.execute(sql`SELECT id FROM expense_recurrences WHERE "userId" = ${userId}`)) as unknown as { id: number }[];
+    const [otherRec] = await recurrenceIds(other.id);
+    expect(await countRows("expense_recurrence_skips", "recurrenceId", otherRec.id)).toBe(1);
+    const skipsLeft = (await db.execute(sql`SELECT count(*)::int AS n FROM expense_recurrence_skips`)) as unknown as { n: number }[];
+    expect(skipsLeft[0].n).toBe(1);
     expect(await countRows("users", "id", victim.id)).toBe(0);
     expect(await countRows("users", "id", other.id)).toBe(1);
     expect(await countRows("password_reset_tokens", "email", victim.email!)).toBe(0);

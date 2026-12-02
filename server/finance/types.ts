@@ -66,3 +66,38 @@ export type RevenueReceipt = {
   amountCents: Cents;
   balanceApplied: boolean;
 };
+
+export type PaymentType = "debit" | "credit";
+export type ExpenseType = "fixed" | "variable";
+
+/** Regra de despesa recorrente mensal (tabela expense_recurrences). */
+export type Recurrence = {
+  id: number;
+  name: string;
+  category: string;
+  amountCents: Cents;
+  amountIsEstimate: boolean;
+  dayOfMonth: number | null;
+  startMonth: Competence;
+  endMonth: Competence | null;
+  paymentType: PaymentType | null;
+  paidWithBenefit: boolean;
+  bankId: number | null;
+  expenseType: ExpenseType;
+  active: boolean;
+};
+
+/** Linha de despesa que pertence a um parcelamento. */
+export type InstallmentRow = {
+  id: number;
+  name: string;
+  month: Competence;
+  valueCents: Cents;
+  paid: boolean;
+  installmentGroupId: string;
+  installmentNumber: number;
+  installmentTotal: number;
+  installmentEndMonth: Competence;
+  bank: string | null;
+  paymentType: PaymentType | null;
+};

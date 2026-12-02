@@ -14,13 +14,16 @@ import {
   copyExpenseToNextMonth,
   type ExpenseUpdate,
 } from "./expense-db";
+import { MAX_INSTALLMENTS } from "./finance/installments";
 import { toDecimal } from "../shared/money";
 
 const categoryEnum = z.string().min(1).max(100);
 const sourceEnum = z.enum(["manual", "pluggy", "nubank"]);
 const paymentTypeEnum = z.enum(["debit", "credit"]);
 const expenseTypeZodEnum = z.enum(["fixed", "variable"]);
-
+/** 'this' (padrão, compatível), 'thisAndFuture' ou 'all' (só exclusão). */
+const scopeEnum = z.enum(["this", "thisAndFuture"]);
+const deleteScopeEnum = z.enum(["this", "thisAndFuture", "all"]);
 
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "Despesa não encontrada" });
 
@@ -68,11 +71,26 @@ export const expenseRouter = router({
         paymentType: paymentTypeEnum.optional(),
         expenseType: expenseTypeZodEnum.optional(),
         debtorId: z.number().int().positive().nullable().optional(),
+        /**
+         * Parcelado: cria a parcela `current` (padrão 1) neste mês e as
+         * seguintes até `total`. amountMode 'total' = `value` é o valor total.
+         */
+        installments: z
+          .object({
+            total: z.number().int().min(2).max(MAX_INSTALLMENTS),
+            current: z.number().int().min(1).optional(),
+            amountMode: z.enum(["perInstallment", "total"]),
+          })
+          .refine((i) => (i.current ?? 1) <= i.total, { message: "Parcela inicial maior que o total" })
+          .optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       await assertDebtorOwnership(ctx.user.id, input.debtorId);
-      const id = await createExpense(ctx.user.id, {
+      const installments = input.installments
+        ? { total: input.installments.total, current: input.installments.current ?? 1, amountMode: input.installments.amountMode }
+        : undefined;
+      return createExpense(ctx.user.id, {
         name: input.name,
         category: input.category,
         value: toDecimal(input.value),
@@ -86,8 +104,7 @@ export const expenseRouter = router({
         paymentType: input.paymentType ?? null,
         expenseType: input.expenseType ?? null,
         debtorId: input.debtorId ?? null,
-      });
-      return { id };
+      }, installments);
     }),
 
   update: protectedProcedure
@@ -104,10 +121,11 @@ export const expenseRouter = router({
         paymentType: paymentTypeEnum.nullable().optional(),
         expenseType: expenseTypeZodEnum.nullable().optional(),
         debtorId: z.number().int().positive().nullable().optional(),
+        scope: scopeEnum.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { id, ...updates } = input;
+      const { id, scope, ...updates } = input;
       await assertDebtorOwnership(ctx.user.id, updates.debtorId);
       const data: ExpenseUpdate = {};
       if (updates.name !== undefined) data.name = updates.name;
@@ -120,18 +138,18 @@ export const expenseRouter = router({
       if (updates.paymentType !== undefined) data.paymentType = updates.paymentType;
       if (updates.expenseType !== undefined) data.expenseType = updates.expenseType;
       if ("debtorId" in updates) data.debtorId = updates.debtorId ?? null;
-      if (!(await updateExpense(ctx.user.id, id, data))) throw notFound();
+      if (!(await updateExpense(ctx.user.id, id, data, scope))) throw notFound();
       return { success: true };
     }),
 
   delete: protectedProcedure
-    .input(z.object({ id: z.number().int().positive() }))
+    .input(z.object({ id: z.number().int().positive(), scope: deleteScopeEnum.optional() }))
     .mutation(async ({ ctx, input }) => {
-      if (!(await deleteExpense(ctx.user.id, input.id))) throw notFound();
+      if (!(await deleteExpense(ctx.user.id, input.id, input.scope))) throw notFound();
       return { success: true };
     }),
 
-  /** Gera as parcelas restantes de uma despesa "n/m". Idempotente. */
+  /** Gera as parcelas restantes de um parcelamento (ou de uma despesa "n/m" antiga). Idempotente. */
   generateInstallments: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
@@ -176,8 +194,8 @@ export const expenseRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       await bulkCreateExpenses(
+        ctx.user.id,
         input.expenses.map((e) => ({
-          userId: ctx.user.id,
           name: e.name,
           category: e.category,
           value: toDecimal(e.value),

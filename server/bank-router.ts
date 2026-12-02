@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { eq, and, asc, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
-import { banks, incomes, revenues } from "../drizzle/schema";
+import { banks, expenseRecurrences, expenses, incomes, revenues } from "../drizzle/schema";
 import { centsToDecimal, toCents, toDecimal } from "../shared/money";
 import { getDb } from "./db";
 
@@ -81,6 +81,15 @@ export const bankRouter = router({
           .update(revenues)
           .set({ bankId: null })
           .where(and(eq(revenues.userId, userId), eq(revenues.bankId, input.id)));
+        // Despesas mantêm o nome do banco (texto), mas perdem o vínculo pelo id
+        await tx
+          .update(expenses)
+          .set({ bankId: null })
+          .where(and(eq(expenses.userId, userId), eq(expenses.bankId, input.id)));
+        await tx
+          .update(expenseRecurrences)
+          .set({ bankId: null })
+          .where(and(eq(expenseRecurrences.userId, userId), eq(expenseRecurrences.bankId, input.id)));
       });
       return { ok: true };
     }),

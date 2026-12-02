@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { router, protectedProcedure } from "./_core/trpc";
 import { upsertUser, getDb } from "./db";
 import {
@@ -16,6 +16,8 @@ import {
   payrollDeductions,
   revenues,
   revenueReceipts,
+  expenseRecurrences,
+  expenseRecurrenceSkips,
 } from "../drizzle/schema";
 import { COOKIE_NAME } from "../shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
@@ -39,6 +41,13 @@ export const profileRouter = router({
       // Ao criar uma tabela nova com "userId", inclua-a aqui.
       await db.transaction(async (tx) => {
         await tx.delete(expenses).where(eq(expenses.userId, userId));
+        await tx.delete(expenseRecurrenceSkips).where(
+          inArray(
+            expenseRecurrenceSkips.recurrenceId,
+            tx.select({ id: expenseRecurrences.id }).from(expenseRecurrences).where(eq(expenseRecurrences.userId, userId)),
+          ),
+        );
+        await tx.delete(expenseRecurrences).where(eq(expenseRecurrences.userId, userId));
         await tx.delete(incomes).where(eq(incomes.userId, userId));
         await tx.delete(payrollDeductions).where(eq(payrollDeductions.userId, userId));
         await tx.delete(revenueReceipts).where(eq(revenueReceipts.userId, userId));

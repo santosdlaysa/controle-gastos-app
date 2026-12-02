@@ -84,8 +84,8 @@ export const migrationRouter = router({
         // Import expenses (clientId = original id for dedup)
         if (monthData.expenses.length > 0) {
           await bulkCreateExpenses(
+            userId,
             monthData.expenses.map((e) => ({
-              userId,
               clientId: e.id,
               name: e.name,
               category: e.category,

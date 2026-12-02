@@ -1,10 +1,13 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull } from "drizzle-orm";
 import {
   budgets,
+  expenseRecurrences,
+  expenses,
   incomes,
   payrollDeductions,
   revenueReceipts,
   revenues,
+  type DbExpenseRecurrence,
   type DbIncome,
   type DbPayrollDeduction,
   type DbRevenue,
@@ -13,7 +16,7 @@ import {
 import { toCents } from "../../shared/money";
 import type { Competence } from "../../shared/competence";
 import type { Db, DbTx } from "../db";
-import type { Cents, Deduction, IncomeProfile, Revenue, RevenueReceipt } from "./types";
+import type { Cents, Deduction, IncomeProfile, InstallmentRow, Recurrence, Revenue, RevenueReceipt } from "./types";
 
 /**
  * Leitura do banco para o serviço financeiro. As funções puras
@@ -116,4 +119,70 @@ export async function loadIncomeOverride(db: Db | DbTx, userId: number, month: C
     .where(and(eq(budgets.userId, userId), eq(budgets.month, month)))
     .limit(1);
   return row?.incomeOverride == null ? null : toCents(row.incomeOverride);
+}
+
+export function toRecurrence(row: DbExpenseRecurrence): Recurrence {
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    amountCents: toCents(row.amount),
+    amountIsEstimate: row.amountIsEstimate,
+    dayOfMonth: row.dayOfMonth,
+    startMonth: row.startMonth,
+    endMonth: row.endMonth,
+    paymentType: row.paymentType,
+    paidWithBenefit: row.paidWithBenefit,
+    bankId: row.bankId,
+    expenseType: row.expenseType,
+    active: row.active,
+  };
+}
+
+export async function loadRecurrences(db: Db | DbTx, userId: number): Promise<Recurrence[]> {
+  const rows = await db
+    .select()
+    .from(expenseRecurrences)
+    .where(eq(expenseRecurrences.userId, userId))
+    .orderBy(asc(expenseRecurrences.startMonth), asc(expenseRecurrences.id));
+  return rows.map(toRecurrence);
+}
+
+/** Parcelas dos parcelamentos que terminam em `asOf` ou depois. */
+export async function loadOpenInstallmentRows(db: Db | DbTx, userId: number, asOf: Competence): Promise<InstallmentRow[]> {
+  const rows = await db
+    .select({
+      id: expenses.id,
+      name: expenses.name,
+      month: expenses.month,
+      value: expenses.value,
+      paid: expenses.paid,
+      installmentGroupId: expenses.installmentGroupId,
+      installmentNumber: expenses.installmentNumber,
+      installmentTotal: expenses.installmentTotal,
+      installmentEndMonth: expenses.installmentEndMonth,
+      bank: expenses.bank,
+      paymentType: expenses.paymentType,
+    })
+    .from(expenses)
+    .where(
+      and(
+        eq(expenses.userId, userId),
+        isNotNull(expenses.installmentGroupId),
+        gte(expenses.installmentEndMonth, asOf),
+      ),
+    );
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    month: r.month,
+    valueCents: toCents(r.value),
+    paid: r.paid ?? false,
+    installmentGroupId: r.installmentGroupId!,
+    installmentNumber: r.installmentNumber!,
+    installmentTotal: r.installmentTotal!,
+    installmentEndMonth: r.installmentEndMonth!,
+    bank: r.bank,
+    paymentType: r.paymentType,
+  }));
 }

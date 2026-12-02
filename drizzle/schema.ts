@@ -1,4 +1,5 @@
-import { boolean, date, index, integer, numeric, pgEnum, pgTable, smallint, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, date, index, integer, numeric, pgEnum, pgTable, primaryKey, smallint, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 
 // ─── Banks ────────────────────────────────────────────────────────────────────
 
@@ -113,14 +114,77 @@ export const expenses = pgTable(
     debtorId: integer("debtorId"),
     /** true quando o valor já foi descontado de banks.debitBalance (ver server/bank-balance.ts) */
     balanceApplied: boolean("balanceApplied").default(false).notNull(),
+    /** Conta da despesa (banks.id); `bank` (texto) continua gravado para apps antigos. */
+    bankId: integer("bankId"),
+    /** Parcelamento: id estável do grupo (uuid), nº da parcela, total e competência da última. */
+    installmentGroupId: varchar("installmentGroupId", { length: 36 }),
+    installmentNumber: smallint("installmentNumber"),
+    installmentTotal: smallint("installmentTotal"),
+    installmentEndMonth: varchar("installmentEndMonth", { length: 7 }),
+    /** Ocorrência materializada de expense_recurrences. */
+    recurrenceId: integer("recurrenceId"),
+    paidWithBenefit: boolean("paidWithBenefit").default(false).notNull(),
+    /** Competência da fatura do cartão (Fase 4). */
+    invoiceMonth: varchar("invoiceMonth", { length: 7 }),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
   },
-  (t) => [uniqueIndex("expenses_user_client_idx").on(t.userId, t.clientId)],
+  (t) => [
+    uniqueIndex("expenses_user_client_idx").on(t.userId, t.clientId),
+    uniqueIndex("expenses_installment_idx")
+      .on(t.installmentGroupId, t.installmentNumber)
+      .where(sql`"installmentGroupId" IS NOT NULL`),
+    uniqueIndex("expenses_recurrence_month_idx").on(t.recurrenceId, t.month).where(sql`"recurrenceId" IS NOT NULL`),
+    index("expenses_user_month_idx").on(t.userId, t.month),
+    index("expenses_user_bank_idx").on(t.userId, t.bankId),
+  ],
 );
 
 export type DbExpense = typeof expenses.$inferSelect;
 export type InsertExpense = typeof expenses.$inferInsert;
+
+// ─── expense_recurrences ──────────────────────────────────────────────────────
+
+/**
+ * Regra de despesa recorrente mensal. Materializada em `expenses` sob demanda
+ * (só até o mês seguinte ao atual), nunca infinitamente.
+ */
+export const expenseRecurrences = pgTable(
+  "expense_recurrences",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    name: varchar("name", { length: 255 }).notNull(),
+    category: varchar("category", { length: 100 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    amountIsEstimate: boolean("amountIsEstimate").default(false).notNull(),
+    /** 1..31 (limitado ao fim do mês); NULL = dia 1. */
+    dayOfMonth: smallint("dayOfMonth"),
+    startMonth: varchar("startMonth", { length: 7 }).notNull(),
+    /** NULL = sem término. */
+    endMonth: varchar("endMonth", { length: 7 }),
+    paymentType: expensePaymentTypeEnum("paymentType"),
+    paidWithBenefit: boolean("paidWithBenefit").default(false).notNull(),
+    bankId: integer("bankId"),
+    expenseType: expenseTypeEnum("expenseType").default("fixed").notNull(),
+    active: boolean("active").default(true).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  },
+  (t) => [index("expense_recurrences_user_idx").on(t.userId)],
+);
+
+export type DbExpenseRecurrence = typeof expenseRecurrences.$inferSelect;
+
+/** "Excluir só esta" ocorrência: o mês não é materializado de novo. */
+export const expenseRecurrenceSkips = pgTable(
+  "expense_recurrence_skips",
+  {
+    recurrenceId: integer("recurrenceId").notNull(),
+    month: varchar("month", { length: 7 }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.recurrenceId, t.month] })],
+);
 
 // ─── incomes ──────────────────────────────────────────────────────────────────
 
