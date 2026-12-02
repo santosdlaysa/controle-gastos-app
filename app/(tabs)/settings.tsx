@@ -26,6 +26,7 @@ import { useRouter } from 'expo-router';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
+import { SectionLabel } from '@/components/ui/section';
 import { usePurchases } from '@/hooks/use-purchases';
 import { formatBRL, fromCents, toCents, toMoneyInput } from '@/shared/money';
 import { budgetFormPayload } from '@/lib/budget-form';
@@ -52,14 +53,6 @@ const CATEGORY_ICONS: Record<string, React.ComponentProps<typeof MaterialIcons>[
 };
 
 // ─── Sub-components ──────────────────────────────────────────────────────────
-
-function SectionLabel({ label }: { label: string }) {
-  return (
-    <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', color: '#9BA1A6', marginBottom: 8, marginLeft: 4 }}>
-      {label}
-    </Text>
-  );
-}
 
 function SettingCard({ children }: { children: React.ReactNode }) {
   const colors = useColors();

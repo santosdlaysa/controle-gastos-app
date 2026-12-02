@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { ScreenContainer } from '@/components/screen-container';
 import { Toast, useToast } from '@/components/toast';
 import { Chip, ErrorText, MoneyField, PrimaryButton, SheetModal, errorMessage, localToday, requestId } from '@/components/ui/sheet-form';
+import { Card, SectionLabel } from '@/components/ui/section';
 import { useColors } from '@/hooks/use-colors';
 import { useGoals, type GoalDetail, type GoalItem } from '@/hooks/use-goals';
 import { trpc } from '@/lib/trpc';
@@ -62,23 +63,6 @@ const kindOf = (k: GoalKind) => KINDS.find((x) => x.key === k) ?? KINDS[3];
 const goalIcon = (g: { icon: string | null; kind: GoalKind }) => (g.icon as IconName | null) ?? kindOf(g.kind).icon;
 
 // ─── Peças visuais (mesmo visual de Renda e Parcelas) ────────────────────────
-
-function SectionLabel({ label }: { label: string }) {
-  return (
-    <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', color: '#9BA1A6', marginBottom: 8, marginLeft: 4 }}>
-      {label}
-    </Text>
-  );
-}
-
-function Card({ children }: { children: React.ReactNode }) {
-  const colors = useColors();
-  return (
-    <View style={{ backgroundColor: colors.surface, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: colors.border, marginBottom: 24 }}>
-      {children}
-    </View>
-  );
-}
 
 function ProgressBar({ percent, color }: { percent: number; color: string }) {
   const colors = useColors();

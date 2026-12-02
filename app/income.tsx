@@ -16,6 +16,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
 import { ScreenContainer } from '@/components/screen-container';
 import { Toast, useToast } from '@/components/toast';
+import { Card, SectionLabel } from '@/components/ui/section';
 import { useColors } from '@/hooks/use-colors';
 import { useIncome } from '@/hooks/use-income';
 import { trpc } from '@/lib/trpc';
@@ -75,23 +76,6 @@ const STATUS_STYLE: Record<string, { label: string; color: string }> = {
 };
 
 // ─── Small UI pieces (mesmo visual de Configurações) ─────────────────────────
-
-function SectionLabel({ label }: { label: string }) {
-  return (
-    <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', color: '#9BA1A6', marginBottom: 8, marginLeft: 4 }}>
-      {label}
-    </Text>
-  );
-}
-
-function Card({ children }: { children: React.ReactNode }) {
-  const colors = useColors();
-  return (
-    <View style={{ backgroundColor: colors.surface, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: colors.border, marginBottom: 24 }}>
-      {children}
-    </View>
-  );
-}
 
 function Separator() {
   const colors = useColors();
