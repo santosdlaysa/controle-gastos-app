@@ -11,7 +11,9 @@ import { ScreenContainer } from '@/components/screen-container';
 import { ExpenseItem } from '@/components/expense-item';
 import { ExpenseModal } from '@/components/expense-modal';
 import { useColors } from '@/hooks/use-colors';
-import { useExpenses } from '@/hooks/use-expenses';
+import { toExpense, useExpenses } from '@/hooks/use-expenses';
+import { useCardInvoice } from '@/hooks/use-cards';
+import { CardInvoicePanel } from '@/components/card-invoice';
 import { useCategories } from '@/hooks/use-categories';
 import { trpc } from '@/lib/trpc';
 import { Expense, ExpenseFormData, CATEGORY_LABELS, CATEGORY_COLORS } from '@/types/expense';
@@ -112,13 +114,20 @@ export default function BankDetailScreen() {
   const [bankBalanceEditVisible, setBankBalanceEditVisible] = useState(false);
   const [bankBalanceInput, setBankBalanceInput] = useState('');
   const [bankReceivedInput, setBankReceivedInput] = useState('');
+  const [closingDayInput, setClosingDayInput] = useState('');
+  const [dueDayInput, setDueDayInput] = useState('');
   const [fabMenuVisible, setFabMenuVisible] = useState(false);
   const [transferVisible, setTransferVisible] = useState(false);
   const { toast, show: showToast } = useToast();
 
   const { data: bank } = trpc.bank.getById.useQuery({ id: bankId }, { enabled: bankId > 0 });
+  const { data: allBanks } = trpc.bank.getAll.useQuery();
   const bankUtils = trpc.useUtils();
   const updateBankLimits = trpc.bank.updateLimits.useMutation();
+  const isCreditView = paymentTypeFilter === 'credit';
+  // No crédito, o mês navegado é a competência da fatura (mês do vencimento)
+  const card = useCardInvoice(bankId, currentMonth, isCreditView);
+  const invoiceExpenses = useMemo(() => (card.invoice?.items ?? []).map(toExpense), [card.invoice?.items]);
 
   const {
     expenses,
@@ -134,7 +143,10 @@ export default function BankDetailScreen() {
 
   // Filter expenses for this bank + payment type + other filters
   const { filteredExpenses, filteredTotal, categoryTotals } = useMemo(() => {
-    const bankExpenses = expenses.filter(e => e.bank === bank?.name && e.paymentType === paymentTypeFilter);
+    // Crédito: compras da fatura (servidor); débito: despesas do mês nesta conta
+    const bankExpenses = isCreditView
+      ? invoiceExpenses
+      : expenses.filter(e => e.bank === bank?.name && e.paymentType === paymentTypeFilter);
     const totals: Record<string, number> = {};
     for (const e of bankExpenses) {
       totals[e.category] = (totals[e.category] || 0) + e.value;
@@ -150,7 +162,7 @@ export default function BankDetailScreen() {
       filteredTotal: filtered.reduce((s, e) => s + e.value, 0),
       categoryTotals: totals,
     };
-  }, [expenses, bank?.name, paymentTypeFilter, selectedCategory, showOnlyUnpaid, showOnlyInstallments]);
+  }, [expenses, invoiceExpenses, isCreditView, bank?.name, paymentTypeFilter, selectedCategory, showOnlyUnpaid, showOnlyInstallments]);
 
   // Despesas deste banco sem paymentType
   const uncategorizedPayment = useMemo(
@@ -162,6 +174,17 @@ export default function BankDetailScreen() {
   // Balance info
   const debitBalance = bank?.debitBalance != null ? parseFloat(String(bank.debitBalance)) : null;
   const creditLimit = bank?.creditLimit != null ? parseFloat(String(bank.creditLimit)) : null;
+  const availableLimitCents = card.invoice?.card.availableLimitCents ?? null;
+
+  const openBalanceEdit = () => {
+    setBankBalanceInput(paymentTypeFilter === 'debit'
+      ? (debitBalance != null ? formatBRL(debitBalance, { symbol: false }) : '')
+      : (creditLimit != null ? formatBRL(creditLimit, { symbol: false }) : ''));
+    setBankReceivedInput('');
+    setClosingDayInput(bank?.closingDay != null ? String(bank.closingDay) : '');
+    setDueDayInput(bank?.dueDay != null ? String(bank.dueDay) : '');
+    setBankBalanceEditVisible(true);
+  };
 
   const bc = bank ? bankColor(bank.name) : '#0a7ea4';
 
@@ -227,16 +250,7 @@ export default function BankDetailScreen() {
               ))}
             </View>
             {/* Saldo/limite chip */}
-            <Pressable
-              onPress={() => {
-                setBankBalanceInput(paymentTypeFilter === 'debit'
-                  ? (debitBalance != null ? formatBRL(debitBalance, { symbol: false }) : '')
-                  : (creditLimit != null ? formatBRL(creditLimit, { symbol: false }) : ''));
-                setBankReceivedInput('');
-                setBankBalanceEditVisible(true);
-              }}
-              style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}
-            >
+            <Pressable onPress={openBalanceEdit} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.3)', backgroundColor: 'rgba(255,255,255,0.1)' }}>
                 <MaterialIcons name="edit" size={11} color="rgba(255,255,255,0.6)" />
                 <Text style={{ fontSize: 11, fontWeight: '600', color: 'rgba(255,255,255,0.7)' }}>
@@ -252,24 +266,39 @@ export default function BankDetailScreen() {
           <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingBottom: 24, paddingTop: 4 }}>
             <View style={{ flex: 1, alignItems: 'center' }}>
               <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>
-                {paymentTypeFilter === 'debit' ? 'Saldo' : 'Limite'}
+                {paymentTypeFilter === 'debit' ? 'Saldo' : 'Limite disponível'}
               </Text>
               <Text style={{ color: '#93C5FD', fontSize: 18, fontWeight: '800', letterSpacing: -0.5 }}>
                 {paymentTypeFilter === 'debit'
                   ? (debitBalance != null ? `R$ ${fmt(debitBalance)}` : '—')
-                  : (creditLimit != null ? `R$ ${fmt(creditLimit)}` : '—')}
+                  : (availableLimitCents != null ? formatBRL(fromCents(availableLimitCents)) : '—')}
               </Text>
             </View>
             <View style={{ width: 1, backgroundColor: 'rgba(255,255,255,0.12)', marginVertical: 4 }} />
             <View style={{ flex: 1, alignItems: 'center' }}>
-              <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>Despesas</Text>
-              <Text style={{ color: '#FCA5A5', fontSize: 18, fontWeight: '800', letterSpacing: -0.5 }}>R$ {fmt(filteredTotal)}</Text>
+              <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>
+                {isCreditView ? 'Fatura' : 'Despesas'}
+              </Text>
+              <Text style={{ color: '#FCA5A5', fontSize: 18, fontWeight: '800', letterSpacing: -0.5 }}>
+                {isCreditView ? formatBRL(fromCents(card.invoice?.totalCents ?? 0)) : `R$ ${fmt(filteredTotal)}`}
+              </Text>
             </View>
           </View>
         </View>
 
         {/* ─── CONTENT ──────────────────────────────────── */}
         <View className="bg-background" style={{ borderTopLeftRadius: 24, borderTopRightRadius: 24, marginTop: -20 }}>
+
+          {isCreditView && (
+            <CardInvoicePanel
+              bankId={bankId}
+              competence={currentMonth}
+              card={card}
+              accounts={allBanks ?? []}
+              showToast={showToast}
+              onConfigureCycle={openBalanceEdit}
+            />
+          )}
 
           {/* Chips: filtros + categorias */}
           <ScrollView
@@ -329,12 +358,12 @@ export default function BankDetailScreen() {
 
           {/* Cabeçalho da lista */}
           <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4 }}>
-            <Text style={{ fontSize: 15, fontWeight: '700', color: colors.foreground }}>Despesas</Text>
+            <Text style={{ fontSize: 15, fontWeight: '700', color: colors.foreground }}>{isCreditView ? 'Compras da fatura' : 'Despesas'}</Text>
           </View>
 
           {/* Lista */}
           <View style={{ paddingHorizontal: 16, paddingBottom: 100 }}>
-            {loading ? (
+            {(isCreditView ? card.loading : loading) ? (
               <View style={{ alignItems: 'center', paddingVertical: 40 }}>
                 <ActivityIndicator size="large" color="#0a7ea4" />
               </View>
@@ -345,7 +374,7 @@ export default function BankDetailScreen() {
                 </View>
                 <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground }}>Nenhuma despesa</Text>
                 <Text style={{ fontSize: 12, color: colors.muted, marginTop: 4, textAlign: 'center' }}>
-                  Sem despesas de {paymentTypeFilter === 'debit' ? 'débito' : 'crédito'} neste mês
+                  {isCreditView ? 'Sem compras nesta fatura' : 'Sem despesas de débito neste mês'}
                 </Text>
               </View>
             ) : (
@@ -380,16 +409,12 @@ export default function BankDetailScreen() {
           <Pressable
             onPress={() => {
               setFabMenuVisible(false);
-              setBankBalanceInput(paymentTypeFilter === 'debit'
-                ? (debitBalance != null ? formatBRL(debitBalance, { symbol: false }) : '')
-                : (creditLimit != null ? formatBRL(creditLimit, { symbol: false }) : ''));
-              setBankReceivedInput('');
-              setBankBalanceEditVisible(true);
+              openBalanceEdit();
             }}
             style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1, flexDirection: 'row', alignItems: 'center', gap: 10 }]}
           >
             <Text style={{ fontSize: 14, fontWeight: '700', color: '#fff', textShadowColor: 'rgba(0,0,0,0.4)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 3 }}>
-              {paymentTypeFilter === 'debit' ? 'Atualizar saldo' : 'Atualizar limite'}
+              {paymentTypeFilter === 'debit' ? 'Atualizar saldo' : 'Limite e datas'}
             </Text>
             <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#10B981', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 4, elevation: 4 }}>
               <MaterialIcons name="account-balance-wallet" size={20} color="#fff" />
@@ -439,7 +464,7 @@ export default function BankDetailScreen() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               {bank && <BankLogo name={bank.name} size={28} />}
               <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>
-                {paymentTypeFilter === 'debit' ? 'Saldo da conta' : 'Limite do cartão'} — {bank?.name}
+                {paymentTypeFilter === 'debit' ? 'Saldo da conta' : 'Cartão'} — {bank?.name}
               </Text>
             </View>
             <View>
@@ -459,6 +484,31 @@ export default function BankDetailScreen() {
                 />
               </View>
             </View>
+            {paymentTypeFilter === 'credit' && (
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                {([
+                  ['Dia do fechamento', closingDayInput, setClosingDayInput],
+                  ['Dia do vencimento', dueDayInput, setDueDayInput],
+                ] as const).map(([label, value, setValue]) => (
+                  <View key={label} style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginBottom: 6 }}>{label}</Text>
+                    <TextInput
+                      value={value}
+                      onChangeText={(t) => setValue(t.replace(/\D/g, '').slice(0, 2))}
+                      keyboardType="number-pad"
+                      placeholder="1 a 31"
+                      placeholderTextColor={colors.muted}
+                      style={{ borderWidth: 1.5, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, fontSize: 16, fontWeight: '700', color: colors.foreground, backgroundColor: colors.surface }}
+                    />
+                  </View>
+                ))}
+              </View>
+            )}
+            {paymentTypeFilter === 'credit' && (
+              <Text style={{ fontSize: 11, color: colors.muted, marginTop: -6 }}>
+                Compras feitas a partir do dia do fechamento entram na fatura seguinte.
+              </Text>
+            )}
             {paymentTypeFilter === 'debit' && (
               <View>
                 <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginBottom: 6 }}>Adicionar valor recebido (opcional)</Text>
@@ -500,12 +550,24 @@ export default function BankDetailScreen() {
                     Alert.alert('Valor inválido', 'Digite um valor válido, como 1.500,00.');
                     return;
                   }
+                  // Fechamento e vencimento: os dois (1 a 31, dias diferentes) ou nenhum
+                  const closingDay = closingDayInput ? parseInt(closingDayInput, 10) : null;
+                  const dueDay = dueDayInput ? parseInt(dueDayInput, 10) : null;
+                  const validDay = (d: number | null) => d == null || (d >= 1 && d <= 31);
+                  if (paymentTypeFilter === 'credit' && (
+                    (closingDay == null) !== (dueDay == null) || !validDay(closingDay) || !validDay(dueDay) || (closingDay != null && closingDay === dueDay)
+                  )) {
+                    Alert.alert('Datas inválidas', 'Informe o dia do fechamento e o do vencimento (de 1 a 31, em dias diferentes), ou deixe os dois em branco.');
+                    return;
+                  }
+                  const cycleChanged = closingDay !== (bank.closingDay ?? null) || dueDay !== (bank.dueDay ?? null);
                   const total = fromCents(toCents(base) + toCents(received));
                   try {
                     await updateBankLimits.mutateAsync({
                       id: bank.id!,
                       debitBalance: paymentTypeFilter === 'debit' ? total : undefined,
                       creditLimit: paymentTypeFilter === 'credit' ? total : undefined,
+                      ...(paymentTypeFilter === 'credit' && cycleChanged && { closingDay, dueDay }),
                     });
                   } catch {
                     Alert.alert('Erro', 'Não foi possível salvar. Tente novamente.');
@@ -514,10 +576,12 @@ export default function BankDetailScreen() {
                   await Promise.all([
                     bankUtils.bank.getAll.invalidate(),
                     bankUtils.bank.getById.invalidate({ id: bank.id! }),
+                    bankUtils.card.invalidate(),
+                    ...(cycleChanged ? [bankUtils.expense.getByMonth.invalidate()] : []),
                   ]);
                   setBankReceivedInput('');
                   setBankBalanceEditVisible(false);
-                  showToast(paymentTypeFilter === 'debit' ? 'Saldo atualizado!' : 'Limite atualizado!');
+                  showToast(paymentTypeFilter === 'debit' ? 'Saldo atualizado!' : 'Cartão atualizado!');
                 }}
                 style={({ pressed }) => [{ flex: 1, opacity: pressed ? 0.6 : 1, backgroundColor: colors.tint, borderRadius: 12, padding: 14, alignItems: 'center' }]}
               >

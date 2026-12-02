@@ -14,7 +14,7 @@ import { fromCents, toCents } from "@/shared/money";
 const DEFAULT_INCOME: Income = { salary: 0, vale: 0, other: 0 };
 
 /** Convert a DB expense row to the UI Expense type */
-function toExpense(row: {
+export function toExpense(row: {
   id: number;
   name: string;
   category: string;
@@ -112,8 +112,10 @@ export function useExpenses(month: string) {
 
   // ─── Mutations ──────────────────────────────────────────────────────────────
   // O servidor ajusta o saldo da conta ao criar/editar/excluir despesas de
-  // débito: as telas de bancos precisam recarregar junto.
-  const invalidateBanks = () => Promise.all([utils.bank.getAll.invalidate(), utils.bank.getById.invalidate()]);
+  // débito e as compras no crédito mudam as faturas: bancos e cartões
+  // recarregam junto.
+  const invalidateBanks = () =>
+    Promise.all([utils.bank.getAll.invalidate(), utils.bank.getById.invalidate(), utils.card.invalidate()]);
   const invalidateExpenses = () =>
     Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
   const invalidateBudget = () => utils.budget.get.invalidate({ month });
