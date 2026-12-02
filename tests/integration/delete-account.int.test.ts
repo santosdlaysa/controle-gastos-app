@@ -11,6 +11,7 @@ const USER_TABLES = [
   "expenses", "incomes", "budgets", "category_budgets", "uber_earnings", "banks", "debtors", "user_categories",
   "payroll_deductions", "revenues", "revenue_receipts", "expense_recurrences",
   "credit_card_invoices", "credit_card_payments", "card_credits",
+  "budget_defaults", "category_budget_defaults",
 ];
 
 async function countRows(table: string, column: string, value: string | number) {
@@ -47,6 +48,7 @@ describeDb("profile.deleteAccount", () => {
       await api.income.markReceived({ revenueId: rec.id, competence: "2026-01", receivedDate: "2026-01-05", amountCents: 100, adjustBalance: false });
       await api.budget.updateTotal({ month: "2026-01", totalBudget: 1 });
       await api.budget.updateCategories({ month: "2026-01", budgets: [{ category: "lazer", amount: 1 }] });
+      await api.budget.updateDefaults({ totalBudgetCents: 100, categories: [{ category: "lazer", amountCents: 100 }] });
       await api.uberEarnings.create({ description: "Corrida", category: "corrida", entryType: "ganho", value: 1, date: "2026-01-01", month: "2026-01" });
       await api.expense.create({ name: "x", category: "outro", value: 1, date: "2026-01-01", month: "2026-01", bank: "Banco" });
       const recurrence = await api.recurrence.create({ name: "Academia", category: "saude", amountCents: 9_990, startMonth: "2026-01" });
