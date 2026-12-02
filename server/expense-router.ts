@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
 import {
@@ -8,27 +9,26 @@ import {
   updateExpense,
   deleteExpense,
   bulkCreateExpenses,
+  debtorBelongsToUser,
+  generateRemainingInstallments,
+  copyExpenseToNextMonth,
+  type ExpenseUpdate,
 } from "./expense-db";
-import { banks, expenseTypeEnum } from "../drizzle/schema";
-import { getDb } from "./db";
-
-async function upsertBank(userId: number, name: string) {
-  try {
-    const db = await getDb();
-    if (!db) return;
-    await db
-      .insert(banks)
-      .values({ userId, name })
-      .onConflictDoNothing();
-  } catch (err) {
-    console.warn("[upsertBank] Failed to upsert bank:", err);
-  }
-}
+import { toDecimal } from "../shared/money";
 
 const categoryEnum = z.string().min(1).max(100);
 const sourceEnum = z.enum(["manual", "pluggy", "nubank"]);
 const paymentTypeEnum = z.enum(["debit", "credit"]);
 const expenseTypeZodEnum = z.enum(["fixed", "variable"]);
+
+
+const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "Despesa não encontrada" });
+
+async function assertDebtorOwnership(userId: number, debtorId: number | null | undefined) {
+  if (debtorId != null && !(await debtorBelongsToUser(userId, debtorId))) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Devedor não encontrado" });
+  }
+}
 
 export const expenseRouter = router({
   getByMonth: protectedProcedure
@@ -71,12 +71,11 @@ export const expenseRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.bank) await upsertBank(ctx.user.id, input.bank);
-      const id = await createExpense({
-        userId: ctx.user.id,
+      await assertDebtorOwnership(ctx.user.id, input.debtorId);
+      const id = await createExpense(ctx.user.id, {
         name: input.name,
         category: input.category,
-        value: input.value.toFixed(2),
+        value: toDecimal(input.value),
         date: input.date,
         month: input.month,
         quantity: input.quantity ?? null,
@@ -109,11 +108,11 @@ export const expenseRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...updates } = input;
-      if (updates.bank) await upsertBank(ctx.user.id, updates.bank);
-      const data: Parameters<typeof updateExpense>[2] = {};
+      await assertDebtorOwnership(ctx.user.id, updates.debtorId);
+      const data: ExpenseUpdate = {};
       if (updates.name !== undefined) data.name = updates.name;
       if (updates.category !== undefined) data.category = updates.category;
-      if (updates.value !== undefined) data.value = updates.value.toFixed(2);
+      if (updates.value !== undefined) data.value = toDecimal(updates.value);
       if (updates.date !== undefined) data.date = updates.date;
       if (updates.quantity !== undefined) data.quantity = updates.quantity;
       if (updates.paid !== undefined) data.paid = updates.paid;
@@ -121,17 +120,39 @@ export const expenseRouter = router({
       if (updates.paymentType !== undefined) data.paymentType = updates.paymentType;
       if (updates.expenseType !== undefined) data.expenseType = updates.expenseType;
       if ("debtorId" in updates) data.debtorId = updates.debtorId ?? null;
-      await updateExpense(ctx.user.id, id, data);
+      if (!(await updateExpense(ctx.user.id, id, data))) throw notFound();
       return { success: true };
     }),
 
   delete: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      await deleteExpense(ctx.user.id, input.id);
+      if (!(await deleteExpense(ctx.user.id, input.id))) throw notFound();
       return { success: true };
     }),
 
+  /** Gera as parcelas restantes de uma despesa "n/m". Idempotente. */
+  generateInstallments: protectedProcedure
+    .input(z.object({ id: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      const result = await generateRemainingInstallments(ctx.user.id, input.id);
+      if (!result.found) throw notFound();
+      return { created: result.created };
+    }),
+
+  /** Copia a despesa (próxima parcela) para o mês seguinte, se ainda não existir. */
+  copyToNextMonth: protectedProcedure
+    .input(z.object({ id: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      const result = await copyExpenseToNextMonth(ctx.user.id, input.id);
+      if (!result.found) throw notFound();
+      return { created: result.created };
+    }),
+
+  /**
+   * Inserção em lote. Mantida para versões antigas do app, que geravam as
+   * parcelas no cliente; é idempotente para itens "n/m".
+   */
   bulkCreate: protectedProcedure
     .input(
       z.object({
@@ -159,7 +180,7 @@ export const expenseRouter = router({
           userId: ctx.user.id,
           name: e.name,
           category: e.category,
-          value: e.value.toFixed(2),
+          value: toDecimal(e.value),
           date: e.date,
           month: e.month,
           quantity: e.quantity ?? null,

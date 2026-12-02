@@ -16,7 +16,9 @@ import { useCategories } from '@/hooks/use-categories';
 import { trpc } from '@/lib/trpc';
 import { Expense, CATEGORY_LABELS, CATEGORY_COLORS } from '@/types/expense';
 import { Toast, useToast } from '@/components/toast';
+import { showInstallmentsResult, showMoveResult } from '@/lib/expense-feedback';
 import { TransferModal } from '@/components/transfer-modal';
+import { formatBRL, fromCents, parseBRL, toCents } from '@/shared/money';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -173,30 +175,16 @@ export default function BankDetailScreen() {
     setModalVisible(true);
   }, []);
 
+  // O saldo da conta é ajustado pelo servidor (ver server/bank-balance.ts)
   const handleSaveExpense = useCallback(async (data: Omit<Expense, 'id' | 'date' | 'month'> & { date?: string }) => {
     if (selectedExpense) {
       await updateExpense(selectedExpense.id, data);
-      // Ajusta saldo: desfaz valor antigo, aplica valor novo
-      if (bank?.id != null && debitBalance != null) {
-        const oldDebit = selectedExpense.paymentType === 'debit' && selectedExpense.bank === bank.name;
-        const newDebit = data.paymentType === 'debit' && data.bank === bank.name;
-        const adjustment = (oldDebit ? selectedExpense.value : 0) - (newDebit ? data.value : 0);
-        if (adjustment !== 0) {
-          await updateBankLimits.mutateAsync({ id: bank.id, debitBalance: debitBalance + adjustment });
-          await bankUtils.bank.getById.invalidate({ id: bank.id });
-        }
-      }
       showToast('Despesa atualizada!');
     } else {
       await addExpense(data);
-      // Subtrai do saldo se débito
-      if (bank?.id != null && debitBalance != null && data.paymentType === 'debit' && data.bank === bank.name) {
-        await updateBankLimits.mutateAsync({ id: bank.id, debitBalance: debitBalance - data.value });
-        await bankUtils.bank.getById.invalidate({ id: bank.id });
-      }
       showToast('Despesa adicionada!');
     }
-  }, [selectedExpense, addExpense, updateExpense, bank, debitBalance]);
+  }, [selectedExpense, addExpense, updateExpense, showToast]);
 
   return (
     <ScreenContainer className="p-0">
@@ -242,8 +230,8 @@ export default function BankDetailScreen() {
             <Pressable
               onPress={() => {
                 setBankBalanceInput(paymentTypeFilter === 'debit'
-                  ? (debitBalance != null ? debitBalance.toFixed(2) : '')
-                  : (creditLimit != null ? creditLimit.toFixed(2) : ''));
+                  ? (debitBalance != null ? formatBRL(debitBalance, { symbol: false }) : '')
+                  : (creditLimit != null ? formatBRL(creditLimit, { symbol: false }) : ''));
                 setBankReceivedInput('');
                 setBankBalanceEditVisible(true);
               }}
@@ -393,8 +381,8 @@ export default function BankDetailScreen() {
             onPress={() => {
               setFabMenuVisible(false);
               setBankBalanceInput(paymentTypeFilter === 'debit'
-                ? (debitBalance != null ? debitBalance.toFixed(2) : '')
-                : (creditLimit != null ? creditLimit.toFixed(2) : ''));
+                ? (debitBalance != null ? formatBRL(debitBalance, { symbol: false }) : '')
+                : (creditLimit != null ? formatBRL(creditLimit, { symbol: false }) : ''));
               setBankReceivedInput('');
               setBankBalanceEditVisible(true);
             }}
@@ -465,7 +453,7 @@ export default function BankDetailScreen() {
                   onChangeText={setBankBalanceInput}
                   keyboardType="decimal-pad"
                   style={{ flex: 1, fontSize: 17, fontWeight: '700', color: colors.success, paddingVertical: 11 }}
-                  placeholder="0.00"
+                  placeholder="0,00"
                   placeholderTextColor={colors.muted}
                   autoFocus
                 />
@@ -481,16 +469,16 @@ export default function BankDetailScreen() {
                     onChangeText={setBankReceivedInput}
                     keyboardType="decimal-pad"
                     style={{ flex: 1, fontSize: 17, fontWeight: '700', color: colors.tint, paddingVertical: 11 }}
-                    placeholder="0.00"
+                    placeholder="0,00"
                     placeholderTextColor={colors.muted}
                   />
                 </View>
               </View>
             )}
             {(bankBalanceInput || bankReceivedInput) && (() => {
-              const base = parseFloat(bankBalanceInput.replace(',', '.')) || 0;
-              const received = parseFloat(bankReceivedInput.replace(',', '.')) || 0;
-              const total = base + received;
+              const base = parseBRL(bankBalanceInput) ?? 0;
+              const received = parseBRL(bankReceivedInput) ?? 0;
+              const total = fromCents(toCents(base) + toCents(received));
               return received > 0 ? (
                 <View style={{ backgroundColor: colors.tint + '15', borderRadius: 12, padding: 12, flexDirection: 'row', justifyContent: 'space-between' }}>
                   <Text style={{ fontSize: 13, color: colors.muted }}>R$ {fmt(base)} + R$ {fmt(received)}</Text>
@@ -505,15 +493,24 @@ export default function BankDetailScreen() {
               <Pressable
                 onPress={async () => {
                   if (!bank) return;
-                  const base = parseFloat(bankBalanceInput.replace(',', '.'));
-                  const received = parseFloat(bankReceivedInput.replace(',', '.')) || 0;
-                  if (isNaN(base) || base < 0) { Alert.alert('Valor inválido', 'Digite um valor válido.'); return; }
-                  const total = base + received;
-                  await updateBankLimits.mutateAsync({
-                    id: bank.id!,
-                    debitBalance: paymentTypeFilter === 'debit' ? total : undefined,
-                    creditLimit: paymentTypeFilter === 'credit' ? total : undefined,
-                  });
+                  const base = parseBRL(bankBalanceInput);
+                  const received = bankReceivedInput.trim() ? parseBRL(bankReceivedInput) : 0;
+                  // Saldo de conta pode ser negativo (cheque especial); limite de cartão não
+                  if (base == null || received == null || (paymentTypeFilter === 'credit' && base < 0)) {
+                    Alert.alert('Valor inválido', 'Digite um valor válido, como 1.500,00.');
+                    return;
+                  }
+                  const total = fromCents(toCents(base) + toCents(received));
+                  try {
+                    await updateBankLimits.mutateAsync({
+                      id: bank.id!,
+                      debitBalance: paymentTypeFilter === 'debit' ? total : undefined,
+                      creditLimit: paymentTypeFilter === 'credit' ? total : undefined,
+                    });
+                  } catch {
+                    Alert.alert('Erro', 'Não foi possível salvar. Tente novamente.');
+                    return;
+                  }
                   await Promise.all([
                     bankUtils.bank.getAll.invalidate(),
                     bankUtils.bank.getById.invalidate({ id: bank.id! }),
@@ -576,16 +573,11 @@ export default function BankDetailScreen() {
         onClose={() => setModalVisible(false)}
         onSave={handleSaveExpense}
         onDelete={async (id) => {
-          const exp = expenses.find(e => e.id === id);
           await deleteExpense(id);
-          if (exp && bank?.id != null && debitBalance != null && exp.paymentType === 'debit' && exp.bank === bank.name) {
-            await updateBankLimits.mutateAsync({ id: bank.id, debitBalance: debitBalance + exp.value });
-            await bankUtils.bank.getById.invalidate({ id: bank.id });
-          }
           showToast('Despesa removida', 'info');
         }}
-        onMoveToNextMonth={async (id) => { await moveExpenseToNextMonth(id); showToast('Movida para o próximo mês!'); }}
-        onGenerateRemainingInstallments={async (id) => { await generateRemainingInstallments(id); showToast('Parcelas geradas!'); }}
+        onMoveToNextMonth={async (id) => showMoveResult(showToast, await moveExpenseToNextMonth(id))}
+        onGenerateRemainingInstallments={async (id) => showInstallmentsResult(showToast, await generateRemainingInstallments(id))}
       />
       {bank && (
         <TransferModal

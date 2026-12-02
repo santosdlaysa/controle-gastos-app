@@ -16,6 +16,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Expense, ExpenseCategory } from '@/types/expense';
 import { trpc } from '@/lib/trpc';
 import { getNextMonth } from '@/shared/expense-utils';
+import { parseBRL, toMoneyInput } from '@/shared/money';
+
+type MaybePromise = void | Promise<unknown>;
 
 interface ExpenseModalProps {
   visible: boolean;
@@ -28,10 +31,10 @@ interface ExpenseModalProps {
   hideBankField?: boolean;
   hidePaymentTypeField?: boolean;
   onClose: () => void;
-  onSave: (data: Omit<Expense, 'id' | 'date' | 'month'> & { date?: string; targetMonth?: string }) => void;
-  onDelete?: (id: string) => void;
-  onMoveToNextMonth?: (id: string) => void;
-  onGenerateRemainingInstallments?: (id: string) => void;
+  onSave: (data: Omit<Expense, 'id' | 'date' | 'month'> & { date?: string; targetMonth?: string }) => MaybePromise;
+  onDelete?: (id: string) => MaybePromise;
+  onMoveToNextMonth?: (id: string) => MaybePromise;
+  onGenerateRemainingInstallments?: (id: string) => MaybePromise;
 }
 
 export function ExpenseModal({
@@ -60,6 +63,7 @@ export function ExpenseModal({
   const [expenseType, setExpenseType] = useState<'fixed' | 'variable' | null>(null);
   const [debtorId, setDebtorId] = useState<number | null>(null);
   const [selectedMonth, setSelectedMonth] = useState(month ?? '');
+  const [saving, setSaving] = useState(false);
 
   const { data: bankSuggestions = [] } = trpc.bank.getAll.useQuery();
   const { data: categoryList = [] } = trpc.category.getAll.useQuery();
@@ -70,7 +74,7 @@ export function ExpenseModal({
       setName(expense.name);
       setCategory(expense.category);
       setQuantity(expense.quantity || '');
-      setValue(expense.value.toString());
+      setValue(toMoneyInput(expense.value));
       setBank(expense.bank || '');
       setPaymentType(expense.paymentType ?? null);
       setExpenseType(expense.expenseType ?? null);
@@ -93,15 +97,33 @@ export function ExpenseModal({
     }
   }, [expense, visible]);
 
+  /**
+   * Executa a ação no servidor e só fecha o modal se ela der certo; em caso
+   * de erro, avisa e mantém o modal aberto. Também evita duplo toque.
+   */
+  const runAndClose = async (action: () => MaybePromise, errorMessage: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await action();
+      onClose();
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? `\n\n${err.message}` : '';
+      Alert.alert('Erro', `${errorMessage}${detail}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = () => {
     if (!name.trim()) {
       Alert.alert('Erro', 'Nome da despesa é obrigatório');
       return;
     }
 
-    const numValue = parseFloat(value.replace(',', '.'));
-    if (isNaN(numValue) || numValue <= 0) {
-      Alert.alert('Erro', 'Valor deve ser um número positivo');
+    const numValue = parseBRL(value);
+    if (numValue == null || numValue <= 0) {
+      Alert.alert('Erro', 'Valor deve ser um número positivo, como 1.500,00');
       return;
     }
 
@@ -121,7 +143,7 @@ export function ExpenseModal({
       date = new Date(y, m - 1, dayNum, 12, 0, 0).toISOString();
     }
 
-    onSave({
+    const data = {
       name: name.trim(),
       category,
       quantity: quantity.trim() || undefined,
@@ -132,9 +154,8 @@ export function ExpenseModal({
       debtorId: debtorId ?? null,
       ...(!expense && selectedMonth && { targetMonth: selectedMonth }),
       ...(date && { date }),
-    });
-
-    onClose();
+    };
+    runAndClose(() => onSave(data), 'Não foi possível salvar a despesa.');
   };
 
   const handleDelete = () => {
@@ -148,8 +169,7 @@ export function ExpenseModal({
         {
           text: 'Deletar',
           onPress: () => {
-            onDelete?.(expense.id);
-            onClose();
+            runAndClose(() => onDelete?.(expense.id), 'Não foi possível excluir a despesa.');
           },
           style: 'destructive',
         },
@@ -168,8 +188,7 @@ export function ExpenseModal({
         {
           text: 'Mover',
           onPress: () => {
-            onMoveToNextMonth(expense.id);
-            onClose();
+            runAndClose(() => onMoveToNextMonth(expense.id), 'Não foi possível copiar para o próximo mês.');
           },
         },
       ]
@@ -187,8 +206,7 @@ export function ExpenseModal({
         {
           text: 'Gerar',
           onPress: () => {
-            onGenerateRemainingInstallments(expense.id);
-            onClose();
+            runAndClose(() => onGenerateRemainingInstallments(expense.id), 'Não foi possível gerar as parcelas.');
           },
         },
       ]
@@ -519,7 +537,7 @@ export function ExpenseModal({
               </Text>
               <TextInput
                 className="bg-surface border border-border rounded-lg p-3 text-foreground"
-                placeholder="0.00"
+                placeholder="0,00"
                 placeholderTextColor="#9BA1A6"
                 value={value}
                 onChangeText={setValue}
@@ -531,15 +549,16 @@ export function ExpenseModal({
             <View className="gap-3">
               <Pressable
                 onPress={handleSave}
+                disabled={saving}
                 style={({ pressed }) => [
                   {
-                    opacity: pressed ? 0.9 : 1,
+                    opacity: saving ? 0.6 : pressed ? 0.9 : 1,
                   },
                 ]}
               >
                 <View className="bg-primary rounded-lg p-4 items-center">
                   <Text className="text-background font-semibold text-base">
-                    {expense ? 'Atualizar' : 'Adicionar'}
+                    {saving ? 'Salvando...' : expense ? 'Atualizar' : 'Adicionar'}
                   </Text>
                 </View>
               </Pressable>

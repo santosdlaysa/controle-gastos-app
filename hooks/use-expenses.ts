@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { keepPreviousData } from "@tanstack/react-query";
 import { trpc } from "@/lib/trpc";
 import { CategoryBudgets, Expense, Income } from "@/types/expense";
-import { getNextMonth, parseQuantity } from "@/shared/expense-utils";
+import { fromCents, toCents } from "@/shared/money";
 
 const DEFAULT_INCOME: Income = { salary: 0, vale: 0, other: 0 };
 
@@ -87,7 +87,11 @@ export function useExpenses(month: string) {
   }, [budgetQuery.data]);
 
   // ─── Mutations ──────────────────────────────────────────────────────────────
-  const invalidateExpenses = () => utils.expense.getByMonth.invalidate({ month });
+  // O servidor ajusta o saldo da conta ao criar/editar/excluir despesas de
+  // débito: as telas de bancos precisam recarregar junto.
+  const invalidateBanks = () => Promise.all([utils.bank.getAll.invalidate(), utils.bank.getById.invalidate()]);
+  const invalidateExpenses = () =>
+    Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
   const invalidateBudget = () => utils.budget.get.invalidate({ month });
   const invalidateIncome = () => utils.income.get.invalidate();
 
@@ -117,7 +121,10 @@ export function useExpenses(month: string) {
     onSettled: invalidateExpenses,
   });
   const deleteMut = trpc.expense.delete.useMutation({ onSuccess: invalidateExpenses });
-  const bulkCreateMut = trpc.expense.bulkCreate.useMutation({ onSuccess: invalidateExpenses });
+  // Parcelas e cópias caem em meses futuros: invalida todos os meses
+  const invalidateAllMonths = () => utils.expense.getByMonth.invalidate();
+  const generateInstallmentsMut = trpc.expense.generateInstallments.useMutation({ onSuccess: invalidateAllMonths });
+  const copyToNextMonthMut = trpc.expense.copyToNextMonth.useMutation({ onSuccess: invalidateAllMonths });
   const incomeUpdateMut = trpc.income.update.useMutation({ onSuccess: invalidateIncome });
   const budgetTotalMut = trpc.budget.updateTotal.useMutation({ onSuccess: invalidateBudget });
   const budgetCatMut = trpc.budget.updateCategories.useMutation({ onSuccess: invalidateBudget });
@@ -172,73 +179,19 @@ export function useExpenses(month: string) {
     await deleteMut.mutateAsync({ id: parseInt(id, 10) });
   };
 
-  const moveExpenseToNextMonth = async (id: string) => {
-    const expenseToMove = expenses.find((exp) => exp.id === id);
-    if (!expenseToMove) return;
-
-    const nextMonth = getNextMonth(month);
-    let nextQuantity = expenseToMove.quantity;
-
-    if (expenseToMove.quantity) {
-      const parsed = parseQuantity(expenseToMove.quantity);
-      if (parsed && parsed.installmentCurrent < parsed.installmentTotal) {
-        nextQuantity = `${parsed.installmentCurrent + 1}/${parsed.installmentTotal}`;
-      }
-    }
-
-    const nextMonthData = await utils.expense.getByMonth.fetch({ month: nextMonth });
-    const alreadyExists = nextMonthData.some(e =>
-      e.name === expenseToMove.name &&
-      (nextQuantity ? e.quantity === nextQuantity : !e.quantity)
-    );
-    if (alreadyExists) return;
-
-    await createMut.mutateAsync({
-      name: expenseToMove.name,
-      category: expenseToMove.category,
-      value: expenseToMove.value,
-      date: new Date().toISOString(),
-      month: nextMonth,
-      quantity: nextQuantity,
-      paid: false,
-      source: "manual",
-      bank: expenseToMove.bank ?? undefined,
-      paymentType: expenseToMove.paymentType ?? undefined,
-      expenseType: expenseToMove.expenseType ?? undefined,
-    });
+  /**
+   * Copia a despesa (próxima parcela) para o mês seguinte.
+   * Retorna false quando ela já existia lá (nada foi criado).
+   */
+  const moveExpenseToNextMonth = async (id: string): Promise<boolean> => {
+    const { created } = await copyToNextMonthMut.mutateAsync({ id: parseInt(id, 10) });
+    return created;
   };
 
-  const generateRemainingInstallments = async (id: string) => {
-    const originalExpense = expenses.find((exp) => exp.id === id);
-    if (!originalExpense || !originalExpense.quantity) return;
-
-    const parsed = parseQuantity(originalExpense.quantity);
-    if (!parsed || parsed.installmentCurrent >= parsed.installmentTotal) return;
-
-    const { installmentCurrent, installmentTotal } = parsed;
-    const toCreate: Parameters<typeof bulkCreateMut.mutateAsync>[0]["expenses"] = [];
-    let targetMonth = month;
-
-    for (let nextIndex = installmentCurrent + 1; nextIndex <= installmentTotal; nextIndex++) {
-      targetMonth = getNextMonth(targetMonth);
-      toCreate.push({
-        name: originalExpense.name,
-        category: originalExpense.category,
-        value: originalExpense.value,
-        date: new Date().toISOString(),
-        month: targetMonth,
-        quantity: `${nextIndex}/${installmentTotal}`,
-        paid: false,
-        source: "manual",
-        bank: originalExpense.bank ?? undefined,
-        paymentType: originalExpense.paymentType ?? undefined,
-        expenseType: originalExpense.expenseType ?? undefined,
-      });
-    }
-
-    if (toCreate.length > 0) {
-      await bulkCreateMut.mutateAsync({ expenses: toCreate });
-    }
+  /** Gera as parcelas restantes no servidor (idempotente). Retorna quantas foram criadas. */
+  const generateRemainingInstallments = async (id: string): Promise<number> => {
+    const { created } = await generateInstallmentsMut.mutateAsync({ id: parseInt(id, 10) });
+    return created;
   };
 
   const updateIncome = async (newIncome: Income) => {
@@ -256,7 +209,7 @@ export function useExpenses(month: string) {
   const updateIncomeOverride = async (value: number | null) => {
     const targetMonth = month; // captura o mês atual antes de qualquer re-render
     await incomeOverrideMut.mutateAsync({ month: targetMonth, incomeOverride: value });
-    await utils.budget.get.invalidate({ month: targetMonth });
+    await Promise.all([utils.budget.get.invalidate({ month: targetMonth }), utils.history.getSummaries.invalidate()]);
   };
 
   const updateCategoryBudgets = async (newCategoryBudgets: CategoryBudgets) => {
@@ -270,16 +223,16 @@ export function useExpenses(month: string) {
   };
 
   const reload = () => {
-    utils.expense.getByMonth.invalidate({ month });
+    invalidateExpenses();
     utils.income.get.invalidate();
     utils.budget.get.invalidate({ month });
   };
 
   // ─── Derived values ──────────────────────────────────────────────────────────
-  const baseIncome = income.salary + income.vale + income.other;
+  const baseIncome = fromCents(toCents(income.salary) + toCents(income.vale) + toCents(income.other));
   const totalIncome = incomeOverride !== null ? incomeOverride : baseIncome;
-  const totalExpenses = expenses.reduce((sum, exp) => sum + exp.value, 0);
-  const balance = totalIncome - totalExpenses;
+  const totalExpenses = fromCents(expenses.reduce((sum, exp) => sum + toCents(exp.value), 0));
+  const balance = fromCents(toCents(totalIncome) - toCents(totalExpenses));
 
   return {
     expenses,

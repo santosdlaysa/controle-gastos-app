@@ -9,6 +9,7 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { Expense } from "@/types/expense";
+import { fromCents, toCents } from "@/shared/money";
 
 const fmt = (value: number) =>
   value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -123,25 +124,17 @@ function PersonalHistory() {
     utils.history.getSummaries.invalidate();
   }, [utils]));
 
-  const income = data?.income;
-  const totalIncome = income
-    ? parseFloat(income.salary ?? "0") +
-      parseFloat(income.vale ?? "0") +
-      parseFloat(income.other ?? "0")
-    : 0;
+  // Renda, despesas e saldo de cada mês vêm calculados do servidor
+  // (a renda usa o override do mês quando existe)
+  const totalIncome = data?.baseIncome ?? 0;
 
   const summaries = (data?.monthlyData ?? [])
     .filter((m) => m.month.startsWith(year))
-    .map((m) => {
-      const totalExpenses = parseFloat(m.totalExpenses ?? "0");
-      return { month: m.month, totalIncome, totalExpenses, balance: totalIncome - totalExpenses };
-    })
     .sort((a, b) => (a.month < b.month ? -1 : 1));
 
-  const totalExpensesYear = summaries.reduce((s, m) => s + m.totalExpenses, 0);
-  // totalIncome é um valor mensal fixo — não multiplicar pelo nº de meses
+  const totalExpensesYear = fromCents(summaries.reduce((s, m) => s + toCents(m.totalExpenses), 0));
   // O saldo acumulado é a soma dos saldos mensais reais
-  const totalBalanceYear = summaries.reduce((s, m) => s + m.balance, 0);
+  const totalBalanceYear = fromCents(summaries.reduce((s, m) => s + toCents(m.balance), 0));
   const maxExpenses = summaries.reduce((max, m) => Math.max(max, m.totalExpenses), 0);
 
   return (

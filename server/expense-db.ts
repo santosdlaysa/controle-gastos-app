@@ -1,5 +1,7 @@
-import { and, count, eq, like, sql } from "drizzle-orm";
+import { createHash } from "crypto";
+import { and, count, eq, inArray, isNotNull, like, sql } from "drizzle-orm";
 import {
+  banks,
   expenses,
   debtors,
   incomes,
@@ -7,9 +9,18 @@ import {
   categoryBudgets,
   InsertExpense,
 } from "../drizzle/schema";
+import { addMonths, parseQuantity } from "../shared/expense-utils";
+import { fromCents, toCents } from "../shared/money";
+import { adjustDebitBalance, isDebitWithBank } from "./bank-balance";
+import { getDb, type Db, type DbTx } from "./db";
 
 type PaymentType = "debit" | "credit";
-import { getDb } from "./db";
+
+async function requireDb(): Promise<Db> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  return db;
+}
 
 // ─── Expenses ─────────────────────────────────────────────────────────────────
 
@@ -39,7 +50,7 @@ export async function getExpensesByMonth(userId: number, month: string) {
         updatedAt: expenses.updatedAt,
       })
       .from(expenses)
-      .leftJoin(debtors, eq(expenses.debtorId, debtors.id))
+      .leftJoin(debtors, and(eq(expenses.debtorId, debtors.id), eq(debtors.userId, expenses.userId)))
       .where(and(eq(expenses.userId, userId), eq(expenses.month, month)));
     return rows;
   } catch {
@@ -79,75 +90,265 @@ export async function getExpensesByYear(userId: number, year: string) {
   }
 }
 
-export async function createExpense(
-  data: Omit<InsertExpense, "id" | "createdAt" | "updatedAt">,
-): Promise<number> {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const result = await db.insert(expenses).values(data).returning({ id: expenses.id });
-  return result[0].id;
+type ExpenseInput = Omit<InsertExpense, "id" | "userId" | "createdAt" | "updatedAt" | "balanceApplied">;
+export type ExpenseUpdate = Partial<
+  Pick<InsertExpense, "name" | "category" | "value" | "date" | "quantity" | "paid" | "bank" | "paymentType" | "expenseType" | "debtorId">
+>;
+
+/** Cadastra o banco (por nome) se ainda não existir para o usuário. */
+async function ensureBank(tx: DbTx, userId: number, name: string): Promise<void> {
+  await tx.insert(banks).values({ userId, name }).onConflictDoNothing();
 }
 
-export async function updateExpense(
+/** true se o devedor existe e pertence ao usuário. */
+export async function debtorBelongsToUser(userId: number, debtorId: number): Promise<boolean> {
+  const db = await requireDb();
+  const rows = await db
+    .select({ id: debtors.id })
+    .from(debtors)
+    .where(and(eq(debtors.id, debtorId), eq(debtors.userId, userId)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * Cria uma despesa e, se for débito em banco com saldo definido, desconta o
+ * valor do saldo na mesma transação (regra em server/bank-balance.ts).
+ */
+export async function createExpense(userId: number, data: ExpenseInput): Promise<number> {
+  const db = await requireDb();
+  return db.transaction(async (tx) => {
+    if (data.bank) await ensureBank(tx, userId, data.bank);
+    const balanceApplied = isDebitWithBank(data)
+      ? await adjustDebitBalance(tx, userId, data.bank, -toCents(data.value))
+      : false;
+    const result = await tx
+      .insert(expenses)
+      .values({ ...data, userId, balanceApplied })
+      .returning({ id: expenses.id });
+    return result[0].id;
+  });
+}
+
+/**
+ * Atualiza uma despesa do usuário. Retorna false se ela não existe (ou é de
+ * outro usuário). Estorna/reaplica o efeito no saldo bancário.
+ */
+export async function updateExpense(userId: number, id: number, data: ExpenseUpdate): Promise<boolean> {
+  const db = await requireDb();
+  return db.transaction(async (tx) => {
+    const [old] = await tx
+      .select()
+      .from(expenses)
+      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)))
+      .for("update");
+    if (!old) return false;
+
+    if (data.bank) await ensureBank(tx, userId, data.bank);
+    if (old.balanceApplied && old.bank) {
+      await adjustDebitBalance(tx, userId, old.bank, toCents(old.value));
+    }
+
+    const next = { ...old, ...data };
+    const paymentOrBankChanged =
+      (data.bank !== undefined && data.bank !== old.bank) ||
+      (data.paymentType !== undefined && data.paymentType !== old.paymentType);
+    const balanceApplied =
+      isDebitWithBank(next) && (old.balanceApplied || paymentOrBankChanged)
+        ? await adjustDebitBalance(tx, userId, next.bank, -toCents(next.value))
+        : false;
+
+    await tx
+      .update(expenses)
+      .set({ ...data, balanceApplied, updatedAt: new Date() })
+      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)));
+    return true;
+  });
+}
+
+/** Exclui uma despesa do usuário, devolvendo ao saldo o que foi descontado. */
+export async function deleteExpense(userId: number, id: number): Promise<boolean> {
+  const db = await requireDb();
+  return db.transaction(async (tx) => {
+    const [deleted] = await tx
+      .delete(expenses)
+      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)))
+      .returning({ bank: expenses.bank, value: expenses.value, balanceApplied: expenses.balanceApplied });
+    if (!deleted) return false;
+    if (deleted.balanceApplied && deleted.bank) {
+      await adjustDebitBalance(tx, userId, deleted.bank, toCents(deleted.value));
+    }
+    return true;
+  });
+}
+
+// ─── Parcelas ─────────────────────────────────────────────────────────────────
+
+/**
+ * Chave estável de uma parcela: a mesma compra (nome + total de parcelas +
+ * mês da 1ª parcela) gera sempre a mesma chave para a parcela n, não importa
+ * a partir de qual parcela a geração foi pedida. Gravada em
+ * expenses.clientId, o índice único (userId, clientId) impede duplicatas
+ * mesmo com requisições concorrentes.
+ */
+export function installmentClientId(name: string, total: number, month: string, current: number, n: number): string {
+  const firstMonth = addMonths(month, -(current - 1));
+  const hash = createHash("sha256")
+    .update(`${name.trim().toLowerCase()}|${total}|${firstMonth}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `inst:${hash}:${n}`;
+}
+
+/** Mesmo dia do mês em outro mês (limitado ao último dia), ao meio-dia UTC. */
+function sameDayIn(date: string, month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  const parsed = new Date(date);
+  const day = Number.isNaN(parsed.getTime()) ? 1 : parsed.getUTCDate();
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1, Math.min(day, lastDay), 12)).toISOString();
+}
+
+type DedupKey = { name: string; quantity?: string | null; month: string };
+
+/** Remove itens que já existem com o mesmo nome, parcela e mês (dados antigos sem clientId). */
+async function withoutLegacyDuplicates<T extends DedupKey>(db: Db, userId: number, items: T[]): Promise<T[]> {
+  if (items.length === 0) return items;
+  const existing = await db
+    .select({ name: expenses.name, quantity: expenses.quantity, month: expenses.month })
+    .from(expenses)
+    .where(
+      and(
+        eq(expenses.userId, userId),
+        inArray(expenses.month, [...new Set(items.map((i) => i.month))]),
+        inArray(expenses.name, [...new Set(items.map((i) => i.name))]),
+      ),
+    );
+  const key = (i: DedupKey) => JSON.stringify([i.name, i.quantity ?? null, i.month]);
+  const taken = new Set(existing.map(key));
+  return items.filter((i) => !taken.has(key(i)));
+}
+
+/**
+ * Gera as parcelas restantes (n+1 até m) de uma despesa "n/m" nos meses
+ * seguintes. Idempotente: chamadas repetidas ou concorrentes não duplicam.
+ * Retorna quantas parcelas foram criadas agora.
+ */
+export async function generateRemainingInstallments(
   userId: number,
-  id: number,
-  data: Partial<Pick<InsertExpense, "name" | "category" | "value" | "date" | "quantity" | "paid" | "bank" | "paymentType" | "expenseType" | "debtorId">>,
-): Promise<void> {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  try {
-    await db
-      .update(expenses)
-      .set({ ...data, updatedAt: new Date() })
-      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)));
-  } catch {
-    // Fallback: update only core columns if new columns don't exist yet
-    const { bank: _b, paymentType: _pt, expenseType: _et, debtorId: _d, ...safeData } = data;
-    if (Object.keys(safeData).length === 0) return;
-    await db
-      .update(expenses)
-      .set({ ...safeData, updatedAt: new Date() })
-      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)));
+  expenseId: number,
+): Promise<{ found: boolean; created: number }> {
+  const db = await requireDb();
+  const [source] = await db
+    .select()
+    .from(expenses)
+    .where(and(eq(expenses.id, expenseId), eq(expenses.userId, userId)))
+    .limit(1);
+  if (!source) return { found: false, created: 0 };
+
+  const parsed = parseQuantity(source.quantity);
+  if (!parsed || parsed.installmentCurrent >= parsed.installmentTotal) return { found: true, created: 0 };
+  const { installmentCurrent: current, installmentTotal: total } = parsed;
+
+  const items: Omit<InsertExpense, "id" | "createdAt" | "updatedAt">[] = [];
+  for (let n = current + 1; n <= total; n++) {
+    const month = addMonths(source.month, n - current);
+    items.push({
+      userId,
+      clientId: installmentClientId(source.name, total, source.month, current, n),
+      name: source.name,
+      category: source.category,
+      value: source.value,
+      date: sameDayIn(source.date, month),
+      month,
+      quantity: `${n}/${total}`,
+      paid: false,
+      source: "manual",
+      bank: source.bank,
+      paymentType: source.paymentType,
+      expenseType: source.expenseType,
+    });
   }
+
+  const toInsert = await withoutLegacyDuplicates(db, userId, items);
+  if (toInsert.length === 0) return { found: true, created: 0 };
+  const inserted = await db.insert(expenses).values(toInsert).onConflictDoNothing().returning({ id: expenses.id });
+  return { found: true, created: inserted.length };
 }
 
-export async function deleteExpense(userId: number, id: number): Promise<void> {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  await db.delete(expenses).where(and(eq(expenses.id, id), eq(expenses.userId, userId)));
+/**
+ * "Mandar para o próximo mês": cria uma cópia no mês seguinte com a próxima
+ * parcela ("3/12" → "4/12"). Não cria se já existir. Idempotente.
+ */
+export async function copyExpenseToNextMonth(
+  userId: number,
+  expenseId: number,
+): Promise<{ found: boolean; created: boolean }> {
+  const db = await requireDb();
+  const [source] = await db
+    .select()
+    .from(expenses)
+    .where(and(eq(expenses.id, expenseId), eq(expenses.userId, userId)))
+    .limit(1);
+  if (!source) return { found: false, created: false };
+
+  const month = addMonths(source.month, 1);
+  const parsed = parseQuantity(source.quantity);
+  const next = parsed && parsed.installmentCurrent < parsed.installmentTotal ? parsed.installmentCurrent + 1 : null;
+  const quantity = parsed && next ? `${next}/${parsed.installmentTotal}` : source.quantity;
+  const clientId = parsed && next
+    ? installmentClientId(source.name, parsed.installmentTotal, source.month, parsed.installmentCurrent, next)
+    : `copy:${source.id}:${month}`;
+
+  const [item] = await withoutLegacyDuplicates(db, userId, [{
+    userId,
+    clientId,
+    name: source.name,
+    category: source.category,
+    value: source.value,
+    date: sameDayIn(source.date, month),
+    month,
+    quantity,
+    paid: false,
+    source: "manual" as const,
+    bank: source.bank,
+    paymentType: source.paymentType,
+    expenseType: source.expenseType,
+  }]);
+  if (!item) return { found: true, created: false };
+  const inserted = await db.insert(expenses).values(item).onConflictDoNothing().returning({ id: expenses.id });
+  return { found: true, created: inserted.length > 0 };
 }
 
+/**
+ * Inserção em lote (importação, Pluggy e versões antigas do app que geravam
+ * parcelas no cliente). Não altera saldo bancário. Itens "n/m" sem clientId
+ * recebem a chave estável de parcela, o que torna a operação idempotente.
+ */
 export async function bulkCreateExpenses(
   items: Omit<InsertExpense, "id" | "createdAt" | "updatedAt">[],
 ): Promise<void> {
   if (items.length === 0) return;
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  const db = await requireDb();
 
-  // Deduplicate: filter out items where (userId, name, quantity, month) already exist
-  const filtered: typeof items = [];
-  for (const item of items) {
-    if (item.quantity) {
-      const existing = await db
-        .select({ id: expenses.id })
-        .from(expenses)
-        .where(
-          and(
-            eq(expenses.userId, item.userId),
-            eq(expenses.name, item.name),
-            eq(expenses.quantity, item.quantity),
-            eq(expenses.month, item.month),
-          ),
-        )
-        .limit(1);
-      if (existing.length > 0) continue;
-    }
-    filtered.push(item);
+  const keyed = items.map((item) => {
+    if (item.clientId) return item;
+    const parsed = parseQuantity(item.quantity);
+    if (!parsed) return item;
+    const n = parsed.installmentCurrent;
+    return { ...item, clientId: installmentClientId(item.name, parsed.installmentTotal, item.month, n, n) };
+  });
+
+  const byUser = new Map<number, typeof keyed>();
+  for (const item of keyed) byUser.set(item.userId, [...(byUser.get(item.userId) ?? []), item]);
+
+  for (const [userId, userItems] of byUser) {
+    const fresh = new Set(await withoutLegacyDuplicates(db, userId, userItems.filter((i) => i.quantity)));
+    const filtered = userItems.filter((i) => !i.quantity || fresh.has(i));
+    if (filtered.length === 0) continue;
+    // ON CONFLICT DO NOTHING deduplica pelo índice único (userId, clientId)
+    await db.insert(expenses).values(filtered).onConflictDoNothing();
   }
-
-  if (filtered.length === 0) return;
-  // ON CONFLICT DO NOTHING deduplicates by (userId, clientId) unique index
-  await db.insert(expenses).values(filtered).onConflictDoNothing();
 }
 
 // ─── Incomes ──────────────────────────────────────────────────────────────────
@@ -237,33 +438,72 @@ export async function upsertCategoryBudgets(
   month: string,
   items: Array<{ category: string; amount: string }>,
 ): Promise<void> {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  // Delete + re-insert for simplicity
-  await db
-    .delete(categoryBudgets)
-    .where(and(eq(categoryBudgets.userId, userId), eq(categoryBudgets.month, month)));
-  if (items.length > 0) {
-    await db.insert(categoryBudgets).values(
-      items.map((i) => ({ userId, month, category: i.category, amount: i.amount })),
-    );
-  }
+  const db = await requireDb();
+  // Delete + re-insert, atômico para não deixar o mês sem orçamento em caso de erro
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(categoryBudgets)
+      .where(and(eq(categoryBudgets.userId, userId), eq(categoryBudgets.month, month)));
+    if (items.length > 0) {
+      await tx.insert(categoryBudgets).values(
+        items.map((i) => ({ userId, month, category: i.category, amount: i.amount })),
+      );
+    }
+  });
 }
 
 // ─── History ──────────────────────────────────────────────────────────────────
 
-export async function getMonthlyHistory(userId: number) {
+type MonthSummary = {
+  month: string;
+  totalExpenses: number;
+  /** Renda específica do mês (budgets.incomeOverride), se definida */
+  incomeOverride: number | null;
+  /** Renda considerada: override do mês ou renda base (salário + vale + outros) */
+  totalIncome: number;
+  balance: number;
+};
+
+/**
+ * Resumo mensal do histórico. Cálculo em centavos inteiros; a renda do mês
+ * usa o override (budgets.incomeOverride) quando existir.
+ */
+export async function getMonthlyHistory(userId: number): Promise<{ baseIncome: number; months: MonthSummary[] }> {
   const db = await getDb();
-  if (!db) return [];
-  return db
-    .select({
-      month: expenses.month,
-      totalExpenses: sql<string>`SUM(${expenses.value})`,
-    })
-    .from(expenses)
-    .where(eq(expenses.userId, userId))
-    .groupBy(expenses.month)
-    .orderBy(expenses.month);
+  if (!db) return { baseIncome: 0, months: [] };
+
+  const [totals, overrides, income] = await Promise.all([
+    db
+      .select({ month: expenses.month, totalExpenses: sql<string>`SUM(${expenses.value})` })
+      .from(expenses)
+      .where(eq(expenses.userId, userId))
+      .groupBy(expenses.month)
+      .orderBy(expenses.month),
+    db
+      .select({ month: budgets.month, incomeOverride: budgets.incomeOverride })
+      .from(budgets)
+      .where(and(eq(budgets.userId, userId), isNotNull(budgets.incomeOverride))),
+    getIncome(userId),
+  ]);
+
+  const baseIncomeCents = income
+    ? toCents(income.salary) + toCents(income.vale) + toCents(income.other)
+    : 0;
+  const overrideByMonth = new Map(overrides.map((o) => [o.month, toCents(o.incomeOverride)]));
+
+  const months = totals.map((row) => {
+    const expensesCents = toCents(row.totalExpenses);
+    const overrideCents = overrideByMonth.get(row.month);
+    const incomeCents = overrideCents ?? baseIncomeCents;
+    return {
+      month: row.month,
+      totalExpenses: fromCents(expensesCents),
+      incomeOverride: overrideCents != null ? fromCents(overrideCents) : null,
+      totalIncome: fromCents(incomeCents),
+      balance: fromCents(incomeCents - expensesCents),
+    };
+  });
+  return { baseIncome: fromCents(baseIncomeCents), months };
 }
 
 export async function countExpenses(userId: number): Promise<number> {

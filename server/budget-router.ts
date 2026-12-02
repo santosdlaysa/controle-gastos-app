@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
+import { toDecimal } from "../shared/money";
 import {
   getBudget,
   upsertBudget,
@@ -28,7 +29,7 @@ export const budgetRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await upsertBudget(ctx.user.id, input.month, input.totalBudget.toFixed(2));
+      await upsertBudget(ctx.user.id, input.month, toDecimal(input.totalBudget));
       return { success: true };
     }),
 
@@ -43,7 +44,7 @@ export const budgetRouter = router({
       await upsertIncomeOverride(
         ctx.user.id,
         input.month,
-        input.incomeOverride !== null ? input.incomeOverride.toFixed(2) : null,
+        input.incomeOverride !== null ? toDecimal(input.incomeOverride) : null,
       );
       return { success: true };
     }),
@@ -64,7 +65,7 @@ export const budgetRouter = router({
       await upsertCategoryBudgets(
         ctx.user.id,
         input.month,
-        input.budgets.map((b) => ({ category: b.category, amount: b.amount.toFixed(2) })),
+        input.budgets.map((b) => ({ category: b.category, amount: toDecimal(b.amount) })),
       );
       return { success: true };
     }),

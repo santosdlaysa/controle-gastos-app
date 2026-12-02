@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
+import { toDecimal } from "../shared/money";
 import {
   getUberEarningsByMonth,
   getUberEarningsByYear,
@@ -40,7 +41,7 @@ export const uberEarningsRouter = router({
         description: input.description,
         category: input.category,
         entryType: input.entryType,
-        value: input.value.toFixed(2),
+        value: toDecimal(input.value),
         date: input.date,
         month: input.month,
       });
@@ -63,7 +64,7 @@ export const uberEarningsRouter = router({
       if (updates.description !== undefined) data.description = updates.description;
       if (updates.category !== undefined) data.category = updates.category;
       if (updates.entryType !== undefined) data.entryType = updates.entryType;
-      if (updates.value !== undefined) data.value = updates.value.toFixed(2);
+      if (updates.value !== undefined) data.value = toDecimal(updates.value);
       await updateUberEarning(ctx.user.id, id, data);
       return { success: true };
     }),

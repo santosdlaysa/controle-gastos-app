@@ -30,6 +30,9 @@ import { setAppMode } from '@/lib/mode';
 import { setFabListener } from '@/lib/fab-action';
 import { getUberFeatureEnabled } from '@/lib/uber-feature';
 import { Toast, useToast } from '@/components/toast';
+import { showInstallmentsResult, showMoveResult } from '@/lib/expense-feedback';
+import { useCategories } from '@/hooks/use-categories';
+import { formatBRL, fromCents, parseBRL, toCents } from '@/shared/money';
 import * as Haptics from 'expo-haptics';
 import { AdBanner } from '@/components/ad-banner';
 import { usePurchases } from '@/hooks/use-purchases';
@@ -385,7 +388,7 @@ export default function HomeScreen() {
     const bal = bank.debitBalance != null ? parseFloat(String(bank.debitBalance)) : null;
     const limit = bank.creditLimit != null ? parseFloat(String(bank.creditLimit)) : null;
     setBankBalanceTarget({ id: bank.id, name: bank.name, debitBalance: bal, creditLimit: limit });
-    setBankBalanceInput(bal != null ? bal.toFixed(2).replace('.', ',') : '');
+    setBankBalanceInput(bal != null ? formatBRL(bal, { symbol: false }) : '');
     setBankReceivedInput('');
     if (fromBreakdown && Platform.OS === 'ios') {
       pendingBalanceEditRef.current = true;
@@ -456,8 +459,12 @@ export default function HomeScreen() {
   }, []);
 
   const expUtils = trpc.useUtils();
-  const updateNextMonthExp = trpc.expense.update.useMutation({ onSuccess: () => expUtils.expense.getByMonth.invalidate({ month: nextMonth }) });
-  const deleteNextMonthExp = trpc.expense.delete.useMutation({ onSuccess: () => expUtils.expense.getByMonth.invalidate({ month: nextMonth }) });
+  // O servidor ajusta o saldo da conta em despesas de débito: recarrega os bancos também
+  const invalidateNextMonth = () =>
+    Promise.all([expUtils.expense.getByMonth.invalidate({ month: nextMonth }), expUtils.bank.getAll.invalidate()]);
+  const updateNextMonthExp = trpc.expense.update.useMutation({ onSuccess: invalidateNextMonth });
+  const deleteNextMonthExp = trpc.expense.delete.useMutation({ onSuccess: invalidateNextMonth });
+  const { labelMap } = useCategories();
   const colors = useColors();
 
   const fetchExpYear = useCallback(async () => {
@@ -979,7 +986,7 @@ export default function HomeScreen() {
                           <View style={{ flex: 1 }}>
                             <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground }} numberOfLines={1}>{exp.name}</Text>
                             <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
-                              {CATEGORY_LABELS[exp.category] ?? exp.category}
+                              {labelMap[exp.category] ?? CATEGORY_LABELS[exp.category] ?? exp.category}
                               {exp.bank ? ` · ${exp.bank}` : ''}
                               {exp.quantity ? ` · ${exp.quantity}` : ''}
                             </Text>
@@ -1047,8 +1054,8 @@ export default function HomeScreen() {
         onClose={() => { setEditExpenseVisible(false); setSelectedExpense(undefined); }}
         onSave={async (data) => { if (selectedExpense) { await updateExpense(selectedExpense.id, data); showToast('Despesa atualizada!'); } }}
         onDelete={async (id) => { await deleteExpense(id); showToast('Despesa removida', 'info'); }}
-        onMoveToNextMonth={async (id) => { await moveExpenseToNextMonth(id); showToast('Movida para o próximo mês!'); }}
-        onGenerateRemainingInstallments={async (id) => { await generateRemainingInstallments(id); showToast('Parcelas geradas!'); }}
+        onMoveToNextMonth={async (id) => showMoveResult(showToast, await moveExpenseToNextMonth(id))}
+        onGenerateRemainingInstallments={async (id) => showInstallmentsResult(showToast, await generateRemainingInstallments(id))}
       />
 
       {/* ExpenseModal para criar despesa rápida (FAB) — banco/cartão opcional */}
@@ -1322,7 +1329,7 @@ export default function HomeScreen() {
                   onChangeText={setBankBalanceInput}
                   keyboardType="decimal-pad"
                   style={{ flex: 1, fontSize: 17, fontWeight: '700', color: colors.success, paddingVertical: 11 }}
-                  placeholder="0.00"
+                  placeholder="0,00"
                   placeholderTextColor={colors.muted}
                   autoFocus
                 />
@@ -1339,7 +1346,7 @@ export default function HomeScreen() {
                   onChangeText={setBankReceivedInput}
                   keyboardType="decimal-pad"
                   style={{ flex: 1, fontSize: 17, fontWeight: '700', color: colors.tint, paddingVertical: 11 }}
-                  placeholder="0.00"
+                  placeholder="0,00"
                   placeholderTextColor={colors.muted}
                 />
               </View>
@@ -1347,9 +1354,9 @@ export default function HomeScreen() {
 
             {/* Preview */}
             {(bankBalanceInput || bankReceivedInput) && (() => {
-              const base = parseFloat(bankBalanceInput.replace(',', '.')) || 0;
-              const received = parseFloat(bankReceivedInput.replace(',', '.')) || 0;
-              const total = base + received;
+              const base = parseBRL(bankBalanceInput) ?? 0;
+              const received = parseBRL(bankReceivedInput) ?? 0;
+              const total = fromCents(toCents(base) + toCents(received));
               return received > 0 ? (
                 <View style={{ backgroundColor: colors.tint + '15', borderRadius: 12, padding: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Text style={{ fontSize: 13, color: colors.muted }}>R$ {fmt(base)} + R$ {fmt(received)}</Text>
@@ -1365,12 +1372,18 @@ export default function HomeScreen() {
               </Pressable>
               <Pressable
                 onPress={async () => {
-                  const base = parseFloat(bankBalanceInput.replace(',', '.'));
-                  const received = parseFloat(bankReceivedInput.replace(',', '.')) || 0;
-                  if (isNaN(base) || base < 0) { Alert.alert('Valor inválido', 'Digite um saldo base válido.'); return; }
-                  const total = base + received;
+                  const base = parseBRL(bankBalanceInput);
+                  const received = bankReceivedInput.trim() ? parseBRL(bankReceivedInput) : 0;
+                  // Saldo de conta pode ser negativo (cheque especial)
+                  if (base == null || received == null) { Alert.alert('Valor inválido', 'Digite um saldo válido, como 1.500,00.'); return; }
+                  const total = fromCents(toCents(base) + toCents(received));
                   if (!bankBalanceTarget) return;
-                  await updateBankLimits.mutateAsync({ id: bankBalanceTarget.id, debitBalance: total });
+                  try {
+                    await updateBankLimits.mutateAsync({ id: bankBalanceTarget.id, debitBalance: total });
+                  } catch {
+                    Alert.alert('Erro', 'Não foi possível salvar o saldo. Tente novamente.');
+                    return;
+                  }
                   await bankUtils.bank.getAll.invalidate();
                   setBankReceivedInput('');
                   setBankBalanceEditVisible(false);

@@ -1,12 +1,13 @@
 import { router, protectedProcedure } from "./_core/trpc";
-import { getMonthlyHistory, getIncome } from "./expense-db";
+import { getMonthlyHistory } from "./expense-db";
 
 export const historyRouter = router({
+  /**
+   * Resumo por mês: total de despesas, renda considerada (override do mês ou
+   * renda base) e saldo, calculados no servidor em centavos.
+   */
   getSummaries: protectedProcedure.query(async ({ ctx }) => {
-    const [monthlyData, income] = await Promise.all([
-      getMonthlyHistory(ctx.user.id),
-      getIncome(ctx.user.id),
-    ]);
-    return { monthlyData, income };
+    const { baseIncome, months } = await getMonthlyHistory(ctx.user.id);
+    return { baseIncome, monthlyData: months };
   }),
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "./_core/trpc";
+import { toDecimal } from "../shared/money";
 import { getIncome, upsertIncome } from "./expense-db";
 
 export const incomeRouter = router({
@@ -17,9 +18,9 @@ export const incomeRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       await upsertIncome(ctx.user.id, {
-        salary: input.salary.toFixed(2),
-        vale: input.vale.toFixed(2),
-        other: input.other.toFixed(2),
+        salary: toDecimal(input.salary),
+        vale: toDecimal(input.vale),
+        other: toDecimal(input.other),
       });
       return { success: true };
     }),
