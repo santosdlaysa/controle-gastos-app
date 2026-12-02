@@ -272,10 +272,12 @@ export default function SimulatorScreen() {
         bankId,
         paymentType: bankId == null ? null : canChoose ? (paymentType ?? 'credit') : null,
         interestBps,
-        firstMonth,
+        // Mês atual: o servidor usa o dele (fuso de São Paulo); o do aparelho
+        // pode estar um mês atrás na virada e seria recusado como passado
+        ...(offset > 0 && { firstMonth }),
       },
     };
-  }, [amount, interest, description, effectiveCategory, installments, bankId, canChoose, paymentType, firstMonth]);
+  }, [amount, interest, description, effectiveCategory, installments, bankId, canChoose, paymentType, offset, firstMonth]);
   const key = 'purchase' in request ? JSON.stringify(request.purchase) : '';
   const fresh = result != null && result.key === key;
 

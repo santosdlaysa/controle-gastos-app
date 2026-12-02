@@ -24,6 +24,8 @@ import type {
 
 /** Juros ao mês em pontos-base (1,99% = 199). Acima de 20% a.m. é recusado. */
 export const MAX_INTEREST_BPS = 2_000;
+/** Maior valor que cabe numa despesa (expenses.value é numeric(10,2)). */
+export const MAX_EXPENSE_CENTS = 9_999_999_999;
 
 export type PurchaseInput = {
   description: string;
@@ -98,6 +100,8 @@ export function planPurchase(p: PurchaseInput, banks: PurchaseBank[], today: str
   const current = today.slice(0, 7);
   if (!Number.isInteger(p.amountCents) || p.amountCents <= 0) throw new PurchaseError("Informe o valor da compra");
   if (!Number.isInteger(p.installments) || p.installments < 1) throw new PurchaseError("Número de parcelas inválido");
+  // Sem isso, a divisão criaria parcelas de R$ 0,00
+  if (p.amountCents < p.installments) throw new PurchaseError("Cada parcela precisa ser de pelo menos R$ 0,01");
   if (!Number.isInteger(p.interestBps) || p.interestBps < 0 || p.interestBps > MAX_INTEREST_BPS) {
     throw new PurchaseError("Juros devem ficar entre 0% e 20% ao mês");
   }
@@ -112,6 +116,7 @@ export function planPurchase(p: PurchaseInput, banks: PurchaseBank[], today: str
   const n = p.installments;
   const pmt = priceInstallmentCents(p.amountCents, n, p.interestBps);
   const amounts = pmt == null ? splitInstallments(p.amountCents, n) : Array.from({ length: n }, () => pmt);
+  if (amounts.some((a) => a > MAX_EXPENSE_CENTS)) throw new PurchaseError("O valor da parcela passa do máximo permitido");
   const totalCents = amounts.reduce((s, a) => s + a, 0);
 
   const date = occurrenceDate(p.firstMonth, parseInt(today.slice(8, 10), 10));
@@ -156,6 +161,10 @@ export type Scenario = { purchases: PurchasePlan[] };
  * uma despesa `simulated` (fora do cartão: linha confirmada no mês; no
  * cartão: soma em `simulatedCents` da fatura, R1), entra nas parcelas (saldo
  * devedor e valor liberado) e o total compromete o limite do cartão.
+ *
+ * Débito numa conta com saldo: como na confirmação (createExpense, regra 0.7),
+ * a 1ª parcela sai do saldo na hora, mesmo que caia num mês futuro; ela fica
+ * `balanceApplied` (efetiva) e as demais seguem confirmadas no seu mês.
  */
 export function applyScenario(s: FinanceSnapshot, sc: Scenario): FinanceSnapshot {
   const banks = s.banks.map((b) => ({ ...b }));
@@ -167,8 +176,11 @@ export function applyScenario(s: FinanceSnapshot, sc: Scenario): FinanceSnapshot
   sc.purchases.forEach((plan, idx) => {
     const n = plan.installments;
     const endMonth = plan.items[n - 1].month;
+    const debitAccount = plan.paymentType === "debit" ? banks.find((b) => b.id === plan.bankId && b.balanceCents != null) : undefined;
     for (const item of plan.items) {
       const id = nextId--;
+      const applied = debitAccount != null && item.number === 1;
+      if (applied) debitAccount.balanceCents! -= item.amountCents;
       expenses.push({
         id,
         name: plan.description,
@@ -177,7 +189,7 @@ export function applyScenario(s: FinanceSnapshot, sc: Scenario): FinanceSnapshot
         date: item.number === 1 ? plan.date : occurrenceDate(item.month, parseInt(plan.date.slice(8, 10), 10)),
         valueCents: item.amountCents,
         paid: false,
-        balanceApplied: false,
+        balanceApplied: applied,
         paidWithBenefit: false,
         paymentType: plan.paymentType,
         expenseType: null,
@@ -223,7 +235,7 @@ export type MonthDiff = {
   month: Competence;
   closingDeltaCents: Cents;
   freeDeltaCents: Cents;
-  /** Quanto da compra sai neste mês (parcela fora do cartão ou na fatura que vence). */
+  /** Quanto da compra sai neste mês (parcela fora do cartão, fatura que vence ou débito que sai do saldo na hora). */
   purchaseOutCents: Cents;
   /** Margem de segurança do orçamento do mês. */
   safetyMarginCents: Cents;
@@ -411,13 +423,17 @@ export function compareScenario(
   baseline: ProjectionMonth[],
   simulated: ProjectionMonth[],
 ): ScenarioComparison {
+  // Débito que sai do saldo na confirmação: já está na abertura, sai no mês atual
+  const appliedNow = sim.expenses.filter((e) => e.simulated && e.balanceApplied).reduce((sum, e) => sum + e.valueCents, 0);
+  const current = sim.today.slice(0, 7);
   const diff: MonthDiff[] = simulated.map((m, i) => {
     const margin = marginOf(sim, m.month);
     return {
       month: m.month,
       closingDeltaCents: m.closingCents - baseline[i].closingCents,
       freeDeltaCents: m.freeCents - baseline[i].freeCents,
-      purchaseOutCents: m.lines.filter((l) => l.simulated).reduce((sum, l) => sum + l.amountCents, 0),
+      purchaseOutCents:
+        m.lines.filter((l) => l.simulated).reduce((sum, l) => sum + l.amountCents, 0) + (m.month === current ? appliedNow : 0),
       safetyMarginCents: margin,
       belowMargin: m.freeCents < margin,
     };

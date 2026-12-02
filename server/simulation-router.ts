@@ -9,7 +9,7 @@ import { getDb, type Db } from "./db";
 import { createExpense } from "./expense-db";
 import { MAX_INSTALLMENTS } from "./finance/installments";
 import { MAX_PROJECTION_MONTHS } from "./finance/projection";
-import { MAX_INTEREST_BPS, planPurchase, PurchaseError, type PurchaseInput } from "./finance/scenario";
+import { MAX_EXPENSE_CENTS, MAX_INTEREST_BPS, planPurchase, PurchaseError, type PurchaseInput } from "./finance/scenario";
 import { simulatePurchase, toPurchaseBank } from "./planning-db";
 
 async function requireDb(): Promise<Db> {
@@ -23,7 +23,7 @@ const purchaseInput = z.object({
   description: z.string().trim().min(1, "Informe o que vai comprar").max(255),
   category: z.string().min(1).max(100),
   /** Valor à vista; a parcela não pode passar de numeric(10,2) de expenses. */
-  amountCents: z.number().int().positive().max(9_999_999_999),
+  amountCents: z.number().int().positive().max(MAX_EXPENSE_CENTS),
   installments: z.number().int().min(1).max(MAX_INSTALLMENTS),
   bankId: z.number().int().positive().nullable().optional(),
   paymentType: z.enum(["debit", "credit"]).nullable().optional(),

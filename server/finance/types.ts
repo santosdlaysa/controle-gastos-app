@@ -297,7 +297,7 @@ export type SnapshotExpense = {
   installmentTotal: number | null;
   /** Crédito de um cartão do usuário: conta só pela fatura (R1). */
   onCard: boolean;
-  /** Compra do simulador (Fase 8): nunca está no saldo; entra como confirmada. */
+  /** Compra do simulador (Fase 8): entra como confirmada, salvo o débito que o simulador já descontou da conta (balanceApplied). */
   simulated?: boolean;
 };
 

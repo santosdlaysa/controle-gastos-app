@@ -92,6 +92,18 @@ describeDb("simulador (router simulation)", () => {
     expect(rows.every((r) => r.paymentType === "credit" && r.bankId === card.id && r.installmentTotal === 6)).toBe(true);
   });
 
+  it("débito parcelado começando num mês futuro: a projeção depois de confirmar bate mês a mês com a simulada", async () => {
+    const account = await api.bank.create({ name: "Conta", debitBalance: 5000 });
+    const purchase = { description: "Sofá", category: "casa", amountCents: 100_000, installments: 3, bankId: account.id, firstMonth: addMonths(NOW, 2) };
+    const sim = await api.simulation.run({ months: 6, purchase });
+    // A confirmação desconta a 1ª parcela do saldo na hora (regra 0.7); a simulação também
+    expect(sim.diff[0]).toMatchObject({ closingDeltaCents: -33_333, purchaseOutCents: 33_333 });
+    await api.simulation.confirmPurchase({ clientRequestId: "req-debito-futuro-01", purchase });
+    expect((await api.bank.getById({ id: account.id }))?.debitBalance).toBe("4666.67");
+    const after = await api.planning.getProjection({ months: 6 });
+    expect(after.months.map((m) => m.closingCents)).toEqual(sim.simulated.map((m) => m.closingCents));
+  });
+
   it("confirmar é idempotente pelo clientRequestId (repetido e em paralelo)", async () => {
     const card = await api.bank.create({ name: "Cartão", isCredit: true, creditLimit: 10000, closingDay: 5, dueDay: 15 });
     const purchase = { description: "Celular", category: "outros", amountCents: 240_000, installments: 12, bankId: card.id };

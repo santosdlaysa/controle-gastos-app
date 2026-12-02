@@ -143,8 +143,9 @@ function monthFlows(s: FinanceSnapshot, ctx: Context, m: Competence): MonthFlows
   for (const e of ctx.expensesByMonth.get(m) ?? []) {
     if (e.expenseType === "variable" && !e.paidWithBenefit) variableSpent += e.valueCents;
     if (e.onCard || e.paidWithBenefit) continue; // R1, R5
-    // Compra simulada ainda não aconteceu: nunca está no saldo informado
-    const status = e.simulated ? "confirmado" : expenseStatus({ date: e.date, paid: e.paid, balanceApplied: e.balanceApplied, onCard: false }, s.today);
+    // Compra simulada ainda não aconteceu: só está no saldo se o simulador já a
+    // descontou da conta (débito, como faz a confirmação)
+    const status = e.simulated && !e.balanceApplied ? "confirmado" : expenseStatus({ date: e.date, paid: e.paid, balanceApplied: e.balanceApplied, onCard: false }, s.today);
     if (status === "confirmado") {
       push({ source: "expense", refId: e.id, description: expenseDescription(e), direction: "out", amountCents: e.valueCents, status, date: e.date.slice(0, 10), ...(e.simulated && { simulated: true }) });
     } else if (isCurrent) {

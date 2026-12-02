@@ -115,6 +115,13 @@ describe("planPurchase", () => {
     expect(() => planPurchase(purchase({ interestBps: 2_001 }), [], TODAY)).toThrow(/20%/);
   });
 
+  it("recusa parcela de R$ 0,00 e parcela que não cabe numa despesa", () => {
+    expect(() => planPurchase(purchase({ amountCents: 5, installments: 10 }), [], TODAY)).toThrow(/R\$ 0,01/);
+    expect(planPurchase(purchase({ amountCents: 10, installments: 10 }), [], TODAY).items.every((i) => i.amountCents === 1)).toBe(true);
+    // 1x com 20% de juros: a parcela passaria de numeric(10,2)
+    expect(() => planPurchase(purchase({ amountCents: 9_999_999_999, interestBps: 2_000 }), [], TODAY)).toThrow(/máximo/);
+  });
+
   it("horizonte cresce para cobrir a última parcela, até o máximo", () => {
     const plan = planPurchase(purchase({ installments: 18 }), [], TODAY);
     expect(monthsToCover(M, 12, [plan], 36)).toBe(18);
@@ -157,6 +164,35 @@ describe("applyScenario", () => {
     expect(line).toMatchObject({ source: "expense", status: "confirmado", amountCents: 30_000, direction: "out" });
     expect(cmp.diff[0].closingDeltaCents).toBe(-30_000);
     expect(cmp.diff.every((d) => d.closingDeltaCents === -30_000)).toBe(true);
+  });
+
+  it("débito em conta com saldo sai do saldo na hora, como na confirmação (mesmo com a 1ª parcela no futuro)", () => {
+    const s = snapshot({ banks: [ACCOUNT] });
+    const { sim, simulated, cmp } = simulate(s, purchase({ amountCents: 30_000, installments: 3, bankId: 1, firstMonth: "2027-02" }));
+    expect(sim.banks[0].balanceCents).toBe(90_000);
+    expect(s.banks[0].balanceCents).toBe(100_000);
+    // A 1ª parcela não vira linha em fevereiro: já saiu do saldo
+    const simLines = (m: string) => simulated.find((x) => x.month === m)!.lines.filter((l) => l.simulated).map((l) => l.amountCents);
+    expect(simLines("2027-02")).toEqual([]);
+    expect(simLines("2027-03")).toEqual([10_000]);
+    expect(simLines("2027-04")).toEqual([10_000]);
+    expect(cmp.diff.slice(0, 5).map((d) => [d.closingDeltaCents, d.purchaseOutCents])).toEqual([
+      [-10_000, 10_000],
+      [-10_000, 0],
+      [-10_000, 0],
+      [-20_000, 10_000],
+      [-30_000, 10_000],
+    ]);
+  });
+
+  it("débito em conta sem saldo informado continua como saída prevista no mês da parcela", () => {
+    const s = snapshot({ banks: [ACCOUNT, bank({ id: 3, name: "Sem saldo", balanceCents: null })] });
+    const { sim, cmp } = simulate(s, purchase({ amountCents: 30_000, bankId: 3, firstMonth: "2027-01" }));
+    expect(sim.expenses.find((e) => e.simulated)!.balanceApplied).toBe(false);
+    expect(cmp.diff.slice(0, 2).map((d) => [d.closingDeltaCents, d.purchaseOutCents])).toEqual([
+      [0, 0],
+      [-30_000, 30_000],
+    ]);
   });
 });
 
