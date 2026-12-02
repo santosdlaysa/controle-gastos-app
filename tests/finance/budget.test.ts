@@ -38,6 +38,7 @@ const cash = (over: Partial<CashPosition> = {}): CashPosition => ({
   pendingInCents: 0,
   pendingOutCents: 0,
   plannedGoalsCents: 0,
+  reservedGoalsCents: 0,
   ...over,
 });
 

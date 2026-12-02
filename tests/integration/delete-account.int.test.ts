@@ -12,6 +12,7 @@ const USER_TABLES = [
   "payroll_deductions", "revenues", "revenue_receipts", "expense_recurrences",
   "credit_card_invoices", "credit_card_payments", "card_credits",
   "budget_defaults", "category_budget_defaults",
+  "financial_goals", "goal_contributions", "goal_monthly_targets",
 ];
 
 async function countRows(table: string, column: string, value: string | number) {
@@ -39,7 +40,10 @@ describeDb("profile.deleteAccount", () => {
 
     for (const user of [victim, other]) {
       const api = callerFor(user);
-      await api.bank.create({ name: "Banco", debitBalance: 10 });
+      const bank = await api.bank.create({ name: "Banco", debitBalance: 10 });
+      const goal = await api.goal.upsert({ name: "Reserva", kind: "emergency", targetAmountCents: 10_000, initialAmountCents: 300, bankId: bank.id });
+      await api.goal.contribute({ goalId: goal.id, amountCents: 100, date: "2026-01-03", clientRequestId: `aporte-${user.id}` });
+      await api.goal.setMonthlyTarget({ goalId: goal.id, competence: "2026-01", amountCents: 100 });
       await api.debtor.create({ name: "Devedor", totalOwed: 1 });
       await api.category.getAll(); // cria as categorias padrão
       await api.income.update({ salary: 1, vale: 0, other: 0 });
