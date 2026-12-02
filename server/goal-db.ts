@@ -384,9 +384,9 @@ export async function contribute(db: Db, userId: number, input: ContributeInput)
       toBankId: moved ? dst : null,
       note: input.note,
     };
-    if (holdsReserve(goal.status)) {
-      assertAllocation(allocationState(accounts, goals, contributions), allocationState(nextAccounts, goals, [...contributions, draft]));
-    }
+    // Sempre validado: resgatar de meta concluída/cancelada para outra conta não
+    // reserva nada, mas tira saldo da conta e pode invadir a reserva de outra meta
+    assertAllocation(allocationState(accounts, goals, contributions), allocationState(nextAccounts, goals, [...contributions, draft]));
 
     const [row] = await tx
       .insert(goalContributions)
@@ -418,7 +418,9 @@ export async function contribute(db: Db, userId: number, input: ContributeInput)
 
 /**
  * Exclui um aporte/resgate. Se ele moveu saldo entre contas, a transferência
- * é desfeita. Excluir um resgate volta a reservar o valor e é validado.
+ * é desfeita, desde que as duas contas ainda existam com saldo informado:
+ * desfazer só uma ponta criaria (ou sumiria com) dinheiro. Excluir um resgate
+ * volta a reservar o valor e é validado.
  */
 export async function deleteContribution(db: Db, userId: number, id: number): Promise<boolean> {
   return db.transaction(async (tx) => {
@@ -427,22 +429,23 @@ export async function deleteContribution(db: Db, userId: number, id: number): Pr
     if (!c) return false;
     const goal = goals.find((g) => g.id === c.goalId);
     const abs = Math.abs(c.amountCents);
-    const moved = c.fromBankId != null && c.toBankId != null;
+    const hasBalance = (bankId: number | null) => accounts.some((a) => a.id === bankId && a.balanceCents != null);
+    const moved = c.fromBankId != null && c.toBankId != null && hasBalance(c.fromBankId) && hasBalance(c.toBankId);
 
     const nextAccounts = moved
       ? accounts.map((a) =>
-          a.id === c.toBankId && a.balanceCents != null
-            ? { ...a, balanceCents: a.balanceCents - abs }
-            : a.id === c.fromBankId && a.balanceCents != null
-              ? { ...a, balanceCents: a.balanceCents + abs }
+          a.id === c.toBankId
+            ? { ...a, balanceCents: a.balanceCents! - abs }
+            : a.id === c.fromBankId
+              ? { ...a, balanceCents: a.balanceCents! + abs }
               : a,
         )
       : accounts;
     const rest = contributions.filter((x) => x.id !== id);
-    if (goal && holdsReserve(goal.status)) {
-      if (savedCents(goal, rest) < 0) throw badRequest("Excluir este aporte deixaria a meta com valor guardado negativo");
-      assertAllocation(allocationState(accounts, goals, contributions), allocationState(nextAccounts, goals, rest));
-    }
+    if (goal && savedCents(goal, rest) < 0) throw badRequest("Excluir este aporte deixaria a meta com valor guardado negativo");
+    // Sempre validado: desfazer a transferência de uma meta concluída/cancelada
+    // também tira saldo de uma conta que pode estar reservada para outra meta
+    assertAllocation(allocationState(accounts, goals, contributions), allocationState(nextAccounts, goals, rest));
 
     await tx.delete(goalContributions).where(and(eq(goalContributions.id, id), eq(goalContributions.userId, userId)));
     if (moved) {

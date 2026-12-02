@@ -139,6 +139,54 @@ describeDb("metas financeiras (router goal)", () => {
     expect((await api.goal.get({ id })).goal.progress.savedCents).toBe(0);
   });
 
+  it("resgate ou exclusão em meta concluída não move saldo reservado para outra meta", async () => {
+    const corrente = await api.bank.create({ name: "Corrente", debitBalance: 1000 });
+    const poupanca = await api.bank.create({ name: "Poupança", debitBalance: 0 });
+    const old = { name: "Celular", targetAmountCents: 50_000, bankId: poupanca.id };
+    const { id } = await api.goal.upsert(old);
+    const dep = await api.goal.contribute({ goalId: id, amountCents: 50_000, date: TODAY, fromBankId: corrente.id, clientRequestId: req() });
+    expect(dep.moved).toBe(true);
+    await api.goal.upsert({ id, ...old, status: "done" });
+
+    // A meta concluída liberou a reserva: outra meta usa os mesmos 500 da poupança
+    const next = await api.goal.upsert({ name: "Viagem", targetAmountCents: 100_000, bankId: poupanca.id });
+    await api.goal.contribute({ goalId: next.id, amountCents: 50_000, date: TODAY, clientRequestId: req() });
+
+    // Tirar esses 500 da poupança (resgate com transferência ou desfazer o aporte) invadiria a reserva da Viagem
+    await expect(
+      api.goal.contribute({ goalId: id, amountCents: -50_000, date: TODAY, toBankId: corrente.id, clientRequestId: req() }),
+    ).rejects.toThrow(/Poupança não tem saldo livre suficiente/);
+    await expect(api.goal.deleteContribution({ id: dep.id })).rejects.toThrow(/Poupança não tem saldo livre suficiente/);
+    expect(await balanceOf(poupanca.id)).toBe(50_000);
+    expect(await balanceOf(corrente.id)).toBe(50_000);
+
+    // Resgate sem mover saldo continua permitido
+    await api.goal.contribute({ goalId: id, amountCents: -50_000, date: TODAY, clientRequestId: req() });
+    expect(await balanceOf(poupanca.id)).toBe(50_000);
+  });
+
+  it("excluir aporte transferido de/para conta excluída não cria nem some com dinheiro", async () => {
+    const corrente = await api.bank.create({ name: "Corrente", debitBalance: 1000 });
+    const poupanca = await api.bank.create({ name: "Poupança", debitBalance: 0 });
+    const caixinha = await api.bank.create({ name: "Caixinha", debitBalance: 0 });
+    const a = await api.goal.upsert({ name: "Reserva", targetAmountCents: 100_000, bankId: poupanca.id });
+    const b = await api.goal.upsert({ name: "Viagem", targetAmountCents: 100_000, bankId: caixinha.id });
+    const toPoupanca = await api.goal.contribute({ goalId: a.id, amountCents: 30_000, date: TODAY, fromBankId: corrente.id, clientRequestId: req() });
+    const toCaixinha = await api.goal.contribute({ goalId: b.id, amountCents: 20_000, date: TODAY, fromBankId: corrente.id, clientRequestId: req() });
+    expect(await balanceOf(corrente.id)).toBe(50_000);
+
+    // Conta de destino excluída: desfazer não devolve à corrente um dinheiro que não saiu de lugar nenhum
+    await api.bank.delete({ id: caixinha.id });
+    await api.goal.deleteContribution({ id: toCaixinha.id });
+    expect(await balanceOf(corrente.id)).toBe(50_000);
+
+    // Conta de origem excluída: o dinheiro continua na poupança
+    await api.bank.delete({ id: corrente.id });
+    await api.goal.deleteContribution({ id: toPoupanca.id });
+    expect(await balanceOf(poupanca.id)).toBe(30_000);
+    expect((await api.goal.get({ id: a.id })).goal.progress.savedCents).toBe(0);
+  });
+
   it("clientRequestId repetido não duplica o aporte nem move saldo duas vezes", async () => {
     const corrente = await api.bank.create({ name: "Corrente", debitBalance: 1000 });
     const poupanca = await api.bank.create({ name: "Poupança", debitBalance: 0 });
