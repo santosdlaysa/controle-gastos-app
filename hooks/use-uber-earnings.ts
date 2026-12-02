@@ -6,7 +6,7 @@ function toUberEntry(row: {
   id: number;
   description: string;
   category: string;
-  entryType: string;
+  entryType: string | null;
   value: string;
   date: string;
   month: string;
