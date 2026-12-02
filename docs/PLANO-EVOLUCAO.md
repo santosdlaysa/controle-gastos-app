@@ -879,6 +879,21 @@ export function applyScenario(s: FinanceSnapshot, sc: Scenario): FinanceSnapshot
 
 UI: tela `app/simulator.tsx` ("Posso comprar?"): valor, parcelas, cartão/conta, data; resultado com gráfico baseline × simulado e veredito.
 
+### 8.1 Como foi implementado (Fase 8, entregue)
+
+Arquivos: `server/finance/scenario.ts` (puras: `planPurchase`, `priceInstallmentCents`, `applyScenario`, `compareScenario`, `verdictOf`, `monthsToCover`, `lastAffectedMonth`), `server/planning-db.ts#simulatePurchase` (snapshot + projeção com e sem a compra), `server/simulation-router.ts` (router `simulation`), `hooks/use-simulation.ts`, `app/simulator.tsx`, `ComparisonChart` em `components/projection-chart.tsx`, `TextField` em `components/ui/sheet-form.tsx` (extraído das metas). Sem mudança de schema. Ajustes em relação ao desenho acima (motivo na seção 13):
+
+- **Escopo do `Scenario`:** só `purchases` (o pedido da fase). `extraExpenses`, `extraIncomes`, `removeRecurrenceIds`, `payOffInstallmentGroupIds`, `salaryChangeCents` e `variableBudgetCents` ficam para quando houver uso (Fase 9 ou depois); `applyScenario` recebe planos já calculados (`PurchasePlan`).
+- **Compra:** `{ description, category, amountCents, installments (1..120), bankId?, paymentType?, interestBps? (0..2000 = até 20% a.m.), firstMonth? }`. Em vez de `date`, a **competência da 1ª parcela** (padrão: mês atual, até 35 meses à frente); a data da compra é o dia de hoje naquele mês (`occurrenceDate`). Sem conta = dinheiro/empréstimo; `credit` exige cartão; conta que também é cartão escolhe débito ou crédito (padrão crédito).
+- **Juros:** tabela Price, parcela arredondada ao centavo e total = parcela × n (gravado como `perInstallment`); sem juros, `splitInstallments` (gravado como `total`). O mesmo `PurchasePlan` é projetado e gravado.
+- **Fatura:** 1ª parcela por `invoiceCompetence(data, fechamento, vencimento)`, as demais mês a mês (mesma regra de `computeInvoiceMonths`); cartão sem ciclo = mês da despesa. `SnapshotBank` ganhou `closingDay`/`dueDay`; `SnapshotInvoice.simulatedCents` vira a linha "Fatura X: compra simulada" (`simulated: true`). O total compromete o limite disponível.
+- **Fora do cartão:** a parcela simulada vira `SnapshotExpense` com `simulated: true`, sempre `confirmado` (nunca efetiva, mesmo hoje), e entra nos parcelamentos (saldo devedor e valor liberado).
+- **`simulation.run({ months?, purchase })`:** `.mutation` sem efeitos colaterais; o horizonte cresce até a última parcela/fatura (máx. 36; `coversAllInstallments`). Devolve `{ purchase, baseline, simulated, diff (com purchaseOutCents, belowMargin), verdict, baselineVerdict, budgetImpact, goalImpact, alertsAdded, hasBalance, realBalanceCents }`.
+- **Alertas novos:** `computeAlerts` com e sem a compra (só os que surgem ou mudam), sem os de orçamento do mês atual, mais `card_limit_insufficient`, `purchase_over_budget` (orçamento total ou da categoria em cada mês de parcela, contando despesas lançadas + recorrências a lançar) e `goal_delayed` (o saldo livre fica negativo antes do que ficaria sem a compra).
+- **Veredito:** `negative` se algum saldo final < 0; `tight` se algum livre < margem de segurança do mês; senão `ok`. `baselineVerdict` mostra quando o problema já existia.
+- **`simulation.confirmPurchase({ clientRequestId, purchase })`:** recalcula o plano e chama `createExpense` (parcelado com `installments`) com `clientId = "sim:<clientRequestId>"`. `createExpense` passou a ser idempotente por `clientId`: trava `pg_advisory_xact_lock(7010, userId)` e devolve a já criada (`duplicate: true`), sem descontar saldo de novo.
+- **UI:** `app/simulator.tsx`, acessível pela Home (cartão "Posso comprar?" abaixo das ações rápidas e menu lateral) e pelo Planejamento (botão no cabeçalho). Resultado: veredito, a compra (parcela, total, juros, primeira fatura), "O que muda", gráfico sem × com a compra, mês a mês, orçamento e metas; confirmar só aparece com o resultado da simulação atual.
+
 ---
 
 ## Fase 9: Assistente
@@ -1032,3 +1047,9 @@ Antes de cada commit: `pnpm check`, `pnpm lint`, `pnpm test` (com `TEST_DATABASE
 | 02/12/2026 | Orçamento variável não usado conta no próprio mês; recorrência variável não lançada entra no gasto variável | Simplificação documentada; evita contar a recorrência e o orçamento duas vezes |
 | 02/12/2026 | Sem alerta `expenses_without_account` | Despesa sem conta (dinheiro, empréstimo) é legítima; o alerta seria ruído |
 | 02/12/2026 | Alertas `deficit_months`, `debt_ending` e `goal_overallocated` | Pedidos da fase (déficit e fim de dívidas) e alerta previsto na 7.3 |
+| 02/12/2026 | Simulador só com compras (`purchases`); demais campos do `Scenario` adiados | Escopo da fase; evitar código sem uso |
+| 02/12/2026 | Simulador recebe a competência da 1ª parcela em vez da data | Pedido do produto; a data da compra é derivada (dia de hoje naquele mês) e a fatura mostrada no resultado |
+| 02/12/2026 | Juros pela tabela Price, em pontos-base inteiros | Parcelamento com juros mais comum; taxa inteira evita float na entrada; total = parcela × n em centavos |
+| 02/12/2026 | Compra simulada é sempre `confirmado` (nunca efetiva) | Pela regra 0.3, despesa fora do cartão com data ≤ hoje seria efetiva e a compra de hoje não apareceria |
+| 02/12/2026 | `createExpense` idempotente por `clientId` (trava por usuário) | Confirmar a compra não pode duplicar parcelas nem o desconto no saldo em toque duplo ou nova tentativa |
+| 02/12/2026 | Alertas `card_limit_insufficient`, `purchase_over_budget` e `goal_delayed` | Pedidos da fase (margem/limite, orçamento e atraso de metas) em todos os meses afetados, não só no atual |
