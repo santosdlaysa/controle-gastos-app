@@ -10,6 +10,7 @@ import { createTestUser, describeDb, fakeContext, setupTestDb, callerFor } from 
 const USER_TABLES = [
   "expenses", "incomes", "budgets", "category_budgets", "uber_earnings", "banks", "debtors", "user_categories",
   "payroll_deductions", "revenues", "revenue_receipts", "expense_recurrences",
+  "credit_card_invoices", "credit_card_payments", "card_credits",
 ];
 
 async function countRows(table: string, column: string, value: string | number) {
@@ -51,6 +52,10 @@ describeDb("profile.deleteAccount", () => {
       const recurrence = await api.recurrence.create({ name: "Academia", category: "saude", amountCents: 9_990, startMonth: "2026-01" });
       const [occurrence] = (await api.expense.getByMonth({ month: "2026-02" })).filter((e) => e.recurrenceId === recurrence.id);
       await api.expense.delete({ id: occurrence.id }); // grava um mês pulado
+      const card = await api.bank.create({ name: "Cartão", isCredit: true, closingDay: 5, dueDay: 12 });
+      await api.expense.create({ name: "Compra", category: "outro", value: 50, date: "2026-01-02T12:00:00.000Z", month: "2026-01", bank: "Cartão", paymentType: "credit" });
+      await api.card.addCredit({ bankId: card.id, competence: "2026-01", kind: "refund", amountCents: 500, description: "Estorno" });
+      await api.card.payInvoice({ bankId: card.id, competence: "2026-01", amountCents: 1000, paidAt: "2026-01-12", clientRequestId: `pagamento-${user.id}` });
       await db.insert(passwordResetTokens).values({ email: user.email!, codeHash: "ab", expiresAt: new Date(Date.now() + 60_000) });
     }
 
