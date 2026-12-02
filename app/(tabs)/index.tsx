@@ -1164,6 +1164,16 @@ export default function HomeScreen() {
                 </View>
               </Pressable>
 
+              {/* Metas */}
+              <Pressable onPress={() => { closeDrawer(); setTimeout(() => router.push('/goals'), 300); }} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, paddingVertical: 13 }}>
+                  <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: '#22C55E15', alignItems: 'center', justifyContent: 'center' }}>
+                    <MaterialIcons name="savings" size={21} color="#22C55E" />
+                  </View>
+                  <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Metas</Text>
+                </View>
+              </Pressable>
+
               {/* Assistente */}
               <Pressable onPress={() => { closeDrawer(); setTimeout(() => router.navigate('/(tabs)/assistant'), 300); }} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, paddingVertical: 13 }}>
