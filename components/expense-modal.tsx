@@ -4,21 +4,51 @@ import {
   View,
   Text,
   TextInput,
-  TouchableOpacity,
   ScrollView,
   Pressable,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Dimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Expense, ExpenseCategory } from '@/types/expense';
+import { Expense, ExpenseDeleteScope, ExpenseFormData, ExpenseScope } from '@/types/expense';
 import { trpc } from '@/lib/trpc';
 import { getNextMonth } from '@/shared/expense-utils';
-import { parseBRL, toMoneyInput } from '@/shared/money';
+import { formatBRL, fromCents, parseBRL, splitInstallments, toCents, toMoneyInput } from '@/shared/money';
 
 type MaybePromise = void | Promise<unknown>;
+type Mode = 'single' | 'installments' | 'recurring';
+type Confirm = 'delete' | 'move' | 'generate';
+
+const MAX_INSTALLMENTS = 120;
+
+function currentMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** "YYYY-MM" → "MM/AAAA" */
+function monthLabel(month: string): string {
+  const [y, m] = month.split('-');
+  return `${m}/${y}`;
+}
+
+/** "MM/AAAA" (ou "M/AAAA") → "YYYY-MM"; null se inválido */
+function parseMonthInput(text: string): string | null {
+  const match = text.trim().match(/^(\d{1,2})\s*\/\s*(\d{4})$/);
+  if (!match) return null;
+  const m = parseInt(match[1], 10);
+  if (m < 1 || m > 12) return null;
+  return `${match[2]}-${String(m).padStart(2, '0')}`;
+}
+
+/** Prévia da divisão do valor total (resto do arredondamento na última parcela). */
+function splitPreview(totalCents: number, count: number): string {
+  const parts = splitInstallments(totalCents, count);
+  const first = formatBRL(fromCents(parts[0]));
+  const last = parts[count - 1];
+  return last === parts[0] ? `${count}x de ${first}` : `${count - 1}x de ${first} + última de ${formatBRL(fromCents(last))}`;
+}
 
 interface ExpenseModalProps {
   visible: boolean;
@@ -31,8 +61,8 @@ interface ExpenseModalProps {
   hideBankField?: boolean;
   hidePaymentTypeField?: boolean;
   onClose: () => void;
-  onSave: (data: Omit<Expense, 'id' | 'date' | 'month'> & { date?: string; targetMonth?: string }) => MaybePromise;
-  onDelete?: (id: string) => MaybePromise;
+  onSave: (data: ExpenseFormData) => MaybePromise;
+  onDelete?: (id: string, scope: ExpenseDeleteScope) => MaybePromise;
   onMoveToNextMonth?: (id: string) => MaybePromise;
   onGenerateRemainingInstallments?: (id: string) => MaybePromise;
 }
@@ -64,12 +94,33 @@ export function ExpenseModal({
   const [debtorId, setDebtorId] = useState<number | null>(null);
   const [selectedMonth, setSelectedMonth] = useState(month ?? '');
   const [saving, setSaving] = useState(false);
+  const [mode, setMode] = useState<Mode>('single');
+  const [installmentCount, setInstallmentCount] = useState('2');
+  const [installmentCurrent, setInstallmentCurrent] = useState('1');
+  const [amountMode, setAmountMode] = useState<'perInstallment' | 'total'>('perInstallment');
+  const [recurrenceEnd, setRecurrenceEnd] = useState('');
+  const [scope, setScope] = useState<ExpenseScope>('this');
+  const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+
+  const isInstallment = !!expense?.installmentGroupId;
+  const isRecurring = expense?.recurrenceId != null;
+  /** Parcela ou recorrência: a edição pergunta "só esta" ou "esta e as próximas" */
+  const hasScope = isInstallment || isRecurring;
 
   const { data: bankSuggestions = [] } = trpc.bank.getAll.useQuery();
   const { data: categoryList = [] } = trpc.category.getAll.useQuery();
   const { data: debtorList = [] } = trpc.debtor.getAll.useQuery();
 
   useEffect(() => {
+    setError(null);
+    setConfirm(null);
+    setScope('this');
+    setMode('single');
+    setInstallmentCount('2');
+    setInstallmentCurrent('1');
+    setAmountMode('perInstallment');
+    setRecurrenceEnd('');
     if (expense) {
       setName(expense.name);
       setCategory(expense.category);
@@ -91,39 +142,49 @@ export function ExpenseModal({
       setExpenseType(null);
       setDebtorId(null);
       // Pré-preenche com o dia de hoje quando o mês corrente é o mês atual
-      const now = new Date();
-      const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      setDay(!month || month === currentMonthStr ? String(now.getDate()) : '');
+      setDay(!month || month === currentMonth() ? String(new Date().getDate()) : '');
     }
   }, [expense, visible]);
 
   /**
    * Executa a ação no servidor e só fecha o modal se ela der certo; em caso
-   * de erro, avisa e mantém o modal aberto. Também evita duplo toque.
+   * de erro, mostra a mensagem no próprio modal. Também evita duplo toque.
    */
   const runAndClose = async (action: () => MaybePromise, errorMessage: string) => {
     if (saving) return;
     setSaving(true);
+    setError(null);
     try {
       await action();
       onClose();
     } catch (err) {
-      const detail = err instanceof Error && err.message ? `\n\n${err.message}` : '';
-      Alert.alert('Erro', `${errorMessage}${detail}`);
+      const detail = err instanceof Error && err.message ? ` ${err.message}` : '';
+      setError(`${errorMessage}${detail}`);
+      setConfirm(null);
     } finally {
       setSaving(false);
     }
   };
 
+  const baseMonth = selectedMonth || month || currentMonth();
+  const valueCents = toCents(parseBRL(value) ?? 0);
+  const count = parseInt(installmentCount, 10);
+  const installmentPreview =
+    mode === 'installments' && valueCents > 0 && count >= 2 && count <= MAX_INSTALLMENTS
+      ? amountMode === 'total'
+        ? splitPreview(valueCents, count)
+        : `Total de ${formatBRL(fromCents(valueCents * count))}`
+      : null;
+
   const handleSave = () => {
     if (!name.trim()) {
-      Alert.alert('Erro', 'Nome da despesa é obrigatório');
+      setError('Nome da despesa é obrigatório.');
       return;
     }
 
     const numValue = parseBRL(value);
     if (numValue == null || numValue <= 0) {
-      Alert.alert('Erro', 'Valor deve ser um número positivo, como 1.500,00');
+      setError('Valor deve ser um número positivo, como 1.500,00.');
       return;
     }
 
@@ -131,22 +192,21 @@ export function ExpenseModal({
     let date: string | undefined;
     if (day.trim()) {
       const dayNum = parseInt(day.trim(), 10);
-      const [y, m] = (selectedMonth || month || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`)
-        .split('-')
-        .map(Number);
+      const [y, m] = baseMonth.split('-').map(Number);
       const daysInMonth = new Date(y, m, 0).getDate();
       if (isNaN(dayNum) || dayNum < 1 || dayNum > daysInMonth) {
-        Alert.alert('Erro', `Dia deve ser um número entre 1 e ${daysInMonth}`);
+        setError(`Dia deve ser um número entre 1 e ${daysInMonth}.`);
         return;
       }
       // Meio-dia local evita que a data "volte" um dia em fusos negativos
       date = new Date(y, m - 1, dayNum, 12, 0, 0).toISOString();
     }
 
-    const data = {
+    const data: ExpenseFormData = {
       name: name.trim(),
       category,
-      quantity: quantity.trim() || undefined,
+      // Texto livre "n/m" só em despesas antigas, sem grupo nem recorrência
+      quantity: expense && !hasScope ? quantity.trim() || undefined : undefined,
       value: numValue,
       bank: bank.trim() || null,
       paymentType: paymentType ?? null,
@@ -154,63 +214,85 @@ export function ExpenseModal({
       debtorId: debtorId ?? null,
       ...(!expense && selectedMonth && { targetMonth: selectedMonth }),
       ...(date && { date }),
+      ...(expense && hasScope && { scope }),
     };
+
+    if (!expense && mode === 'installments') {
+      const current = parseInt(installmentCurrent, 10) || 1;
+      if (!(count >= 2 && count <= MAX_INSTALLMENTS)) {
+        setError(`Número de parcelas deve ser entre 2 e ${MAX_INSTALLMENTS}.`);
+        return;
+      }
+      if (current < 1 || current > count) {
+        setError(`Parcela inicial deve ser entre 1 e ${count}.`);
+        return;
+      }
+      data.installments = { total: count, current, amountMode };
+    }
+
+    if (!expense && mode === 'recurring') {
+      let endMonth: string | null = null;
+      if (recurrenceEnd.trim()) {
+        endMonth = parseMonthInput(recurrenceEnd);
+        if (!endMonth) {
+          setError('Término deve estar no formato MM/AAAA, como 12/2027.');
+          return;
+        }
+        if (endMonth < baseMonth) {
+          setError('O término não pode ser antes do primeiro mês.');
+          return;
+        }
+      }
+      let bankId: number | null = null;
+      if (bank.trim()) {
+        const found = bankSuggestions.find((b) => b.name === bank.trim());
+        if (!found) {
+          setError('Para despesa recorrente, escolha uma conta cadastrada ou "Dinheiro / Sem conta".');
+          return;
+        }
+        bankId = found.id;
+      }
+      data.recurrence = { endMonth, bankId };
+    }
+
     runAndClose(() => onSave(data), 'Não foi possível salvar a despesa.');
   };
 
-  const handleDelete = () => {
-    if (!expense) return;
-
-    Alert.alert(
-      'Confirmar exclusão',
-      `Tem certeza que deseja deletar "${expense.name}"?`,
-      [
-        { text: 'Cancelar', onPress: () => {} },
-        {
-          text: 'Deletar',
-          onPress: () => {
-            runAndClose(() => onDelete?.(expense.id), 'Não foi possível excluir a despesa.');
-          },
-          style: 'destructive',
-        },
-      ]
-    );
+  const confirmMessage = (): string => {
+    if (confirm === 'move') return 'Copiar esta despesa (próxima parcela) para o próximo mês?';
+    if (confirm === 'generate') return 'Gerar automaticamente todas as próximas parcelas deste lançamento nos próximos meses?';
+    if (isInstallment) return `"${expense?.name}" faz parte de um parcelamento. O que deseja excluir?`;
+    if (isRecurring) return `"${expense?.name}" é uma despesa recorrente. O que deseja excluir?`;
+    return `Tem certeza que deseja excluir "${expense?.name}"?`;
   };
 
-  const handleMoveToNextMonth = () => {
-    if (!expense || !onMoveToNextMonth) return;
-
-    Alert.alert(
-      'Mover para próximo mês',
-      'Deseja mover esta despesa (próxima parcela) para o próximo mês?',
-      [
-        { text: 'Cancelar', onPress: () => {} },
-        {
-          text: 'Mover',
-          onPress: () => {
-            runAndClose(() => onMoveToNextMonth(expense.id), 'Não foi possível copiar para o próximo mês.');
-          },
-        },
-      ]
-    );
-  };
-
-  const handleGenerateInstallments = () => {
-    if (!expense || !onGenerateRemainingInstallments || !expense.quantity) return;
-
-    Alert.alert(
-      'Gerar próximas parcelas',
-      'Deseja gerar automaticamente todas as próximas parcelas deste lançamento nos próximos meses?',
-      [
-        { text: 'Cancelar', onPress: () => {} },
-        {
-          text: 'Gerar',
-          onPress: () => {
-            runAndClose(() => onGenerateRemainingInstallments(expense.id), 'Não foi possível gerar as parcelas.');
-          },
-        },
-      ]
-    );
+  const confirmActions = (): { label: string; tone: 'error' | 'primary'; run: () => void }[] => {
+    if (!expense) return [];
+    if (confirm === 'delete') {
+      const del = (s: ExpenseDeleteScope) => () =>
+        runAndClose(() => onDelete?.(expense.id, s), 'Não foi possível excluir a despesa.');
+      if (!hasScope) return [{ label: 'Excluir', tone: 'error', run: del('this') }];
+      return [
+        { label: 'Só esta', tone: 'error', run: del('this') },
+        { label: 'Esta e as próximas', tone: 'error', run: del('thisAndFuture') },
+        { label: isInstallment ? 'Todas as parcelas' : 'Todas (as pagas ficam)', tone: 'error', run: del('all') },
+      ];
+    }
+    if (confirm === 'move' && onMoveToNextMonth) {
+      return [{
+        label: 'Copiar',
+        tone: 'primary',
+        run: () => runAndClose(() => onMoveToNextMonth(expense.id), 'Não foi possível copiar para o próximo mês.'),
+      }];
+    }
+    if (confirm === 'generate' && onGenerateRemainingInstallments) {
+      return [{
+        label: 'Gerar',
+        tone: 'primary',
+        run: () => runAndClose(() => onGenerateRemainingInstallments(expense.id), 'Não foi possível gerar as parcelas.'),
+      }];
+    }
+    return [];
   };
 
   return (
@@ -295,19 +377,102 @@ export function ExpenseModal({
               </View>
             </View>
 
-            {/* Quantity field */}
-            <View className="mb-4">
-              <Text className="text-sm font-semibold text-foreground mb-2">
-                Quantidade/Parcelas (opcional)
-              </Text>
-              <TextInput
-                className="bg-surface border border-border rounded-lg p-3 text-foreground"
-                placeholder="Ex: 5/10"
-                placeholderTextColor="#9BA1A6"
-                value={quantity}
-                onChangeText={setQuantity}
-              />
-            </View>
+            {/* Tipo de lançamento (nova despesa) */}
+            {!expense && (
+              <View className="mb-4">
+                <Text className="text-sm font-semibold text-foreground mb-2">Tipo</Text>
+                <View className="flex-row gap-2">
+                  {choice(mode === 'single', 'Única', () => setMode('single'))}
+                  {choice(mode === 'installments', 'Parcelada', () => setMode('installments'))}
+                  {choice(mode === 'recurring', 'Recorrente', () => setMode('recurring'))}
+                </View>
+              </View>
+            )}
+
+            {!expense && mode === 'installments' && (
+              <View className="mb-4">
+                <View className="flex-row gap-3">
+                  <View style={{ flex: 1 }}>
+                    <Text className="text-sm font-semibold text-foreground mb-2">Nº de parcelas</Text>
+                    <TextInput
+                      className={inputClass}
+                      placeholder="Ex: 10"
+                      placeholderTextColor="#9BA1A6"
+                      value={installmentCount}
+                      onChangeText={(t) => setInstallmentCount(t.replace(/[^0-9]/g, '').slice(0, 3))}
+                      keyboardType="number-pad"
+                      maxLength={3}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text className="text-sm font-semibold text-foreground mb-2">Parcela atual</Text>
+                    <TextInput
+                      className={inputClass}
+                      placeholder="1"
+                      placeholderTextColor="#9BA1A6"
+                      value={installmentCurrent}
+                      onChangeText={(t) => setInstallmentCurrent(t.replace(/[^0-9]/g, '').slice(0, 3))}
+                      keyboardType="number-pad"
+                      maxLength={3}
+                    />
+                  </View>
+                </View>
+                <Text className="text-xs text-muted mt-2">
+                  As parcelas seguintes são lançadas nos próximos meses automaticamente.
+                </Text>
+              </View>
+            )}
+
+            {!expense && mode === 'recurring' && (
+              <View className="mb-4">
+                <Text className="text-sm font-semibold text-foreground mb-2">Término (opcional)</Text>
+                <TextInput
+                  className={inputClass}
+                  placeholder="MM/AAAA — vazio = sem término"
+                  placeholderTextColor="#9BA1A6"
+                  value={recurrenceEnd}
+                  onChangeText={(t) => setRecurrenceEnd(t.replace(/[^0-9/]/g, '').slice(0, 7))}
+                  keyboardType="numbers-and-punctuation"
+                  maxLength={7}
+                />
+                <Text className="text-xs text-muted mt-2">
+                  Lançada todo mês a partir do mês escolhido, no dia informado.
+                </Text>
+              </View>
+            )}
+
+            {/* Parcela ou recorrência existente: alcance da edição */}
+            {expense && hasScope && (
+              <View className="mb-4">
+                <Text className="text-xs text-muted mb-2">
+                  {isInstallment
+                    ? `Parcela ${expense.installmentNumber} de ${expense.installmentTotal}` +
+                      (expense.installmentEndMonth ? ` · última em ${monthLabel(expense.installmentEndMonth)}` : '')
+                    : 'Despesa recorrente mensal'}
+                </Text>
+                <Text className="text-sm font-semibold text-foreground mb-2">Aplicar alterações em</Text>
+                <View className="flex-row gap-2">
+                  {choice(scope === 'this', 'Só esta', () => setScope('this'))}
+                  {choice(scope === 'thisAndFuture', 'Esta e as próximas', () => setScope('thisAndFuture'))}
+                </View>
+              </View>
+            )}
+
+            {/* Texto livre legado (despesas antigas sem grupo) */}
+            {expense && !hasScope && (
+              <View className="mb-4">
+                <Text className="text-sm font-semibold text-foreground mb-2">
+                  Quantidade/Parcelas (opcional)
+                </Text>
+                <TextInput
+                  className={inputClass}
+                  placeholder="Ex: 5/10"
+                  placeholderTextColor="#9BA1A6"
+                  value={quantity}
+                  onChangeText={setQuantity}
+                />
+              </View>
+            )}
 
             {/* Day field */}
             {!expense && allowMonthSelection && month && (
@@ -335,7 +500,7 @@ export function ExpenseModal({
 
             <View className="mb-4">
               <Text className="text-sm font-semibold text-foreground mb-2">
-                Dia do mês (opcional)
+                {!expense && mode === 'recurring' ? 'Dia do vencimento (opcional)' : 'Dia do mês (opcional)'}
               </Text>
               <TextInput
                 className="bg-surface border border-border rounded-lg p-3 text-foreground"
@@ -532,8 +697,16 @@ export function ExpenseModal({
 
             {/* Value field */}
             <View className="mb-6">
+              {!expense && mode === 'installments' && (
+                <View className="flex-row gap-2 mb-3">
+                  {choice(amountMode === 'perInstallment', 'Valor da parcela', () => setAmountMode('perInstallment'))}
+                  {choice(amountMode === 'total', 'Valor total', () => setAmountMode('total'))}
+                </View>
+              )}
               <Text className="text-sm font-semibold text-foreground mb-2">
-                Valor (R$)
+                {!expense && mode === 'installments'
+                  ? amountMode === 'total' ? 'Valor total (R$)' : 'Valor da parcela (R$)'
+                  : !expense && mode === 'recurring' ? 'Valor mensal (R$)' : 'Valor (R$)'}
               </Text>
               <TextInput
                 className="bg-surface border border-border rounded-lg p-3 text-foreground"
@@ -543,9 +716,38 @@ export function ExpenseModal({
                 onChangeText={setValue}
                 keyboardType="decimal-pad"
               />
+              {!!installmentPreview && <Text className="text-xs text-muted mt-2">{installmentPreview}</Text>}
             </View>
 
+            {!!error && (
+              <View className="mb-4 rounded-lg border border-error p-3">
+                <Text className="text-sm text-error">{error}</Text>
+              </View>
+            )}
+
             {/* Buttons */}
+            {confirm ? (
+              <View className="gap-3">
+                <Text className="text-base font-semibold text-foreground">{confirmMessage()}</Text>
+                {confirmActions().map((action) => (
+                  <Pressable
+                    key={action.label}
+                    onPress={action.run}
+                    disabled={saving}
+                    style={({ pressed }) => [{ opacity: saving ? 0.6 : pressed ? 0.9 : 1 }]}
+                  >
+                    <View className={cn('rounded-lg p-4 items-center', action.tone === 'error' ? 'bg-error' : 'bg-primary')}>
+                      <Text className="text-background font-semibold text-base">{action.label}</Text>
+                    </View>
+                  </Pressable>
+                ))}
+                <Pressable onPress={() => setConfirm(null)} style={({ pressed }) => [{ opacity: pressed ? 0.9 : 1 }]}>
+                  <View className="bg-surface border border-border rounded-lg p-4 items-center">
+                    <Text className="text-foreground font-semibold text-base">Voltar</Text>
+                  </View>
+                </Pressable>
+              </View>
+            ) : (
             <View className="gap-3">
               <Pressable
                 onPress={handleSave}
@@ -567,7 +769,7 @@ export function ExpenseModal({
                 <>
                   {onMoveToNextMonth && (
                     <Pressable
-                      onPress={handleMoveToNextMonth}
+                      onPress={() => setConfirm('move')}
                       style={({ pressed }) => [
                         {
                           opacity: pressed ? 0.9 : 1,
@@ -584,7 +786,7 @@ export function ExpenseModal({
 
                   {onGenerateRemainingInstallments && (
                     <Pressable
-                      onPress={handleGenerateInstallments}
+                      onPress={() => setConfirm('generate')}
                       style={({ pressed }) => [
                         {
                           opacity: pressed ? 0.9 : 1,
@@ -601,9 +803,9 @@ export function ExpenseModal({
                 </>
               )}
 
-              {expense && (
+              {expense && onDelete && (
                 <Pressable
-                  onPress={handleDelete}
+                  onPress={() => setConfirm('delete')}
                   style={({ pressed }) => [
                     {
                       opacity: pressed ? 0.9 : 1,
@@ -633,11 +835,25 @@ export function ExpenseModal({
                 </View>
               </Pressable>
             </View>
+            )}
           </ScrollView>
         </View>
       </KeyboardAvoidingView>
       </View>
     </Modal>
+  );
+}
+
+const inputClass = 'bg-surface border border-border rounded-lg p-3 text-foreground';
+
+/** Botão de opção (segmentado), no mesmo estilo de Débito/Crédito. */
+function choice(selected: boolean, label: string, onPress: () => void) {
+  return (
+    <Pressable key={label} onPress={onPress} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1, flex: 1 }]}>
+      <View className={cn('py-3 px-2 rounded-lg border-2 items-center', selected ? 'bg-primary border-primary' : 'bg-surface border-border')}>
+        <Text className={cn('text-sm font-semibold text-center', selected ? 'text-background' : 'text-foreground')}>{label}</Text>
+      </View>
+    </Pressable>
   );
 }
 

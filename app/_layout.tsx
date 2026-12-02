@@ -242,6 +242,7 @@ function NavLayout() {
           <Stack.Screen name="bank-select" />
           <Stack.Screen name="bank/[id]" />
           <Stack.Screen name="income" />
+          <Stack.Screen name="debts" />
           <Stack.Screen name="forgot-password" />
           <Stack.Screen name="(tabs)" />
         </Stack>

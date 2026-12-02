@@ -460,8 +460,14 @@ export default function HomeScreen() {
 
   const expUtils = trpc.useUtils();
   // O servidor ajusta o saldo da conta em despesas de débito: recarrega os bancos também
+  // Edições com escopo ("esta e as próximas") alcançam outros meses: recarrega todos
   const invalidateNextMonth = () =>
-    Promise.all([expUtils.expense.getByMonth.invalidate({ month: nextMonth }), expUtils.bank.getAll.invalidate()]);
+    Promise.all([
+      expUtils.expense.getByMonth.invalidate(),
+      expUtils.planning.getDebts.invalidate(),
+      expUtils.recurrence.list.invalidate(),
+      expUtils.bank.getAll.invalidate(),
+    ]);
   const updateNextMonthExp = trpc.expense.update.useMutation({ onSuccess: invalidateNextMonth });
   const deleteNextMonthExp = trpc.expense.delete.useMutation({ onSuccess: invalidateNextMonth });
   const { labelMap } = useCategories();
@@ -637,6 +643,7 @@ export default function HomeScreen() {
               { icon: 'bar-chart', label: 'Histórico', color: '#6366F1', onPress: () => router.navigate('/(tabs)/history') },
               { icon: 'category', label: 'Categorias', color: '#F59E0B', onPress: () => router.navigate('/(tabs)/categories') },
               { icon: 'people', label: 'Devedores', color: '#EC4899', onPress: () => router.navigate('/(tabs)/debtors') },
+              { icon: 'receipt-long', label: 'Parcelas', color: '#8B5CF6', onPress: () => router.push('/debts') },
               { icon: 'file-download', label: 'Exportar', color: '#10B981', onPress: () => setShowExportModal(true) },
             ];
 
@@ -1018,6 +1025,7 @@ export default function HomeScreen() {
             }
             await updateNextMonthExp.mutateAsync({
               id: parseInt(selectedNextMonthExpense.id, 10),
+              ...(data.scope && { scope: data.scope }),
               ...(data.name !== undefined && { name: data.name }),
               ...(data.category !== undefined && { category: data.category }),
               ...(data.value !== undefined && { value: data.value }),
@@ -1027,19 +1035,20 @@ export default function HomeScreen() {
               ...('bank' in data && { bank: data.bank ?? null }),
               ...('paymentType' in data && { paymentType: data.paymentType ?? null }),
               ...('expenseType' in data && { expenseType: data.expenseType ?? null }),
+              ...('debtorId' in data && { debtorId: data.debtorId ?? null }),
             });
             showToast('Despesa atualizada!');
           }
         }}
-        onDelete={async (id) => {
+        onDelete={async (id, scope) => {
           if (selectedNextMonthExpense?.month === currentMonth) {
-            await deleteExpense(id);
+            await deleteExpense(id, scope);
             setEditNextMonthVisible(false);
             setSelectedNextMonthExpense(undefined);
             showToast('Despesa removida', 'info');
             return;
           }
-          await deleteNextMonthExp.mutateAsync({ id: parseInt(id, 10) });
+          await deleteNextMonthExp.mutateAsync({ id: parseInt(id, 10), scope });
           setEditNextMonthVisible(false);
           setSelectedNextMonthExpense(undefined);
           showToast('Despesa removida', 'info');
@@ -1053,7 +1062,7 @@ export default function HomeScreen() {
         month={currentMonth}
         onClose={() => { setEditExpenseVisible(false); setSelectedExpense(undefined); }}
         onSave={async (data) => { if (selectedExpense) { await updateExpense(selectedExpense.id, data); showToast('Despesa atualizada!'); } }}
-        onDelete={async (id) => { await deleteExpense(id); showToast('Despesa removida', 'info'); }}
+        onDelete={async (id, scope) => { await deleteExpense(id, scope); showToast('Despesa removida', 'info'); }}
         onMoveToNextMonth={async (id) => showMoveResult(showToast, await moveExpenseToNextMonth(id))}
         onGenerateRemainingInstallments={async (id) => showInstallmentsResult(showToast, await generateRemainingInstallments(id))}
       />

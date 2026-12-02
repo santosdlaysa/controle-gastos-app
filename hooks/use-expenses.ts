@@ -1,7 +1,14 @@
 import { useMemo } from "react";
 import { keepPreviousData } from "@tanstack/react-query";
 import { trpc } from "@/lib/trpc";
-import { CategoryBudgets, Expense, Income } from "@/types/expense";
+import {
+  CategoryBudgets,
+  Expense,
+  ExpenseDeleteScope,
+  ExpenseFormData,
+  ExpenseScope,
+  Income,
+} from "@/types/expense";
 import { fromCents, toCents } from "@/shared/money";
 
 const DEFAULT_INCOME: Income = { salary: 0, vale: 0, other: 0 };
@@ -21,6 +28,11 @@ function toExpense(row: {
   expenseType?: "fixed" | "variable" | null;
   debtorId?: number | null;
   debtorName?: string | null;
+  installmentGroupId?: string | null;
+  installmentNumber?: number | null;
+  installmentTotal?: number | null;
+  installmentEndMonth?: string | null;
+  recurrenceId?: number | null;
 }): Expense {
   return {
     id: row.id.toString(),
@@ -36,7 +48,19 @@ function toExpense(row: {
     expenseType: row.expenseType ?? null,
     debtorId: row.debtorId ?? null,
     debtorName: row.debtorName ?? null,
+    installmentGroupId: row.installmentGroupId ?? null,
+    installmentNumber: row.installmentNumber ?? null,
+    installmentTotal: row.installmentTotal ?? null,
+    installmentEndMonth: row.installmentEndMonth ?? null,
+    recurrenceId: row.recurrenceId ?? null,
   };
+}
+
+/** Dia do mês de uma data ISO (null se ausente). */
+function dayOfDate(date: string | undefined): number | null {
+  if (!date) return null;
+  const d = new Date(date);
+  return Number.isNaN(d.getTime()) ? null : d.getDate();
 }
 
 export function useExpenses(month: string) {
@@ -94,7 +118,18 @@ export function useExpenses(month: string) {
     Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
   const invalidateBudget = () => utils.budget.get.invalidate({ month });
 
+  // Parcelas, recorrências e edições "esta e as próximas" mexem em vários
+  // meses: invalida todos (e a tela de dívidas)
+  const invalidateAllMonths = () =>
+    Promise.all([
+      utils.expense.getByMonth.invalidate(),
+      utils.planning.getDebts.invalidate(),
+      utils.recurrence.list.invalidate(),
+      invalidateBanks(),
+    ]);
+
   const createMut = trpc.expense.create.useMutation({ onSuccess: invalidateExpenses });
+  const createRecurrenceMut = trpc.recurrence.create.useMutation({ onSuccess: invalidateAllMonths });
   const updateMut = trpc.expense.update.useMutation({
     onMutate: async (variables) => {
       await utils.expense.getByMonth.cancel({ month });
@@ -120,8 +155,6 @@ export function useExpenses(month: string) {
     onSettled: invalidateExpenses,
   });
   const deleteMut = trpc.expense.delete.useMutation({ onSuccess: invalidateExpenses });
-  // Parcelas e cópias caem em meses futuros: invalida todos os meses
-  const invalidateAllMonths = () => utils.expense.getByMonth.invalidate();
   const generateInstallmentsMut = trpc.expense.generateInstallments.useMutation({ onSuccess: invalidateAllMonths });
   const copyToNextMonthMut = trpc.expense.copyToNextMonth.useMutation({ onSuccess: invalidateAllMonths });
   const budgetTotalMut = trpc.budget.updateTotal.useMutation({ onSuccess: invalidateBudget });
@@ -130,10 +163,22 @@ export function useExpenses(month: string) {
 
   // ─── Actions ─────────────────────────────────────────────────────────────────
 
-  const addExpense = async (
-    expense: Omit<Expense, "id" | "date" | "month"> & { date?: string; targetMonth?: string },
-  ) => {
+  const addExpense = async (expense: ExpenseFormData) => {
     const targetMonth = expense.targetMonth ?? month;
+    if (expense.recurrence) {
+      await createRecurrenceMut.mutateAsync({
+        name: expense.name,
+        category: expense.category,
+        amountCents: toCents(expense.value),
+        dayOfMonth: dayOfDate(expense.date),
+        startMonth: targetMonth,
+        endMonth: expense.recurrence.endMonth,
+        paymentType: expense.paymentType ?? null,
+        bankId: expense.recurrence.bankId,
+        expenseType: expense.expenseType ?? "fixed",
+      });
+      return;
+    }
     await createMut.mutateAsync({
       name: expense.name,
       category: expense.category,
@@ -147,18 +192,18 @@ export function useExpenses(month: string) {
       paymentType: expense.paymentType ?? undefined,
       expenseType: expense.expenseType ?? undefined,
       debtorId: expense.debtorId ?? undefined,
+      installments: expense.installments,
     });
-    if (targetMonth !== month) {
-      await utils.expense.getByMonth.invalidate({ month: targetMonth });
-    }
-
+    if (expense.installments) await invalidateAllMonths();
+    else if (targetMonth !== month) await utils.expense.getByMonth.invalidate({ month: targetMonth });
   };
 
   const updateExpense = async (
     id: string,
-    updates: Partial<Omit<Expense, "id" | "month">>,
+    updates: Partial<Omit<Expense, "id" | "month">> & { scope?: ExpenseScope },
   ) => {
     await updateMut.mutateAsync({
+      ...(updates.scope && { scope: updates.scope }),
       id: parseInt(id, 10),
       ...(updates.name !== undefined && { name: updates.name }),
       ...(updates.category !== undefined && { category: updates.category }),
@@ -171,10 +216,12 @@ export function useExpenses(month: string) {
       ...("expenseType" in updates && { expenseType: updates.expenseType ?? null }),
       ...("debtorId" in updates && { debtorId: updates.debtorId ?? null }),
     });
+    if (updates.scope === "thisAndFuture") await invalidateAllMonths();
   };
 
-  const deleteExpense = async (id: string) => {
-    await deleteMut.mutateAsync({ id: parseInt(id, 10) });
+  const deleteExpense = async (id: string, scope?: ExpenseDeleteScope) => {
+    await deleteMut.mutateAsync({ id: parseInt(id, 10), ...(scope && { scope }) });
+    if (scope && scope !== "this") await invalidateAllMonths();
   };
 
   /**

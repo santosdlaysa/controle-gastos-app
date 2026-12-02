@@ -32,7 +32,30 @@ export interface Expense {
   debtorId?: number | null;
   /** Nome do devedor vinculado (preenchido na leitura) */
   debtorName?: string | null;
+  /** Parcelamento: grupo estável, nº da parcela, total e mês da última parcela */
+  installmentGroupId?: string | null;
+  installmentNumber?: number | null;
+  installmentTotal?: number | null;
+  installmentEndMonth?: string | null;
+  /** Ocorrência de uma despesa recorrente */
+  recurrenceId?: number | null;
 }
+
+/** Alcance de uma edição de parcela/recorrência: só esta ou esta e as próximas. */
+export type ExpenseScope = 'this' | 'thisAndFuture';
+/** Exclusão pode também apagar todas as parcelas/ocorrências. */
+export type ExpenseDeleteScope = ExpenseScope | 'all';
+
+/** Dados que o formulário de despesa envia ao salvar. */
+export type ExpenseFormData = Omit<Expense, 'id' | 'date' | 'month'> & {
+  date?: string;
+  targetMonth?: string;
+  scope?: ExpenseScope;
+  /** Nova despesa parcelada */
+  installments?: { total: number; current: number; amountMode: 'perInstallment' | 'total' };
+  /** Nova despesa recorrente mensal (conta opcional, término opcional) */
+  recurrence?: { endMonth: string | null; bankId: number | null };
+};
 
 export interface Income {
   salary: number;

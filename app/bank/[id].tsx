@@ -14,7 +14,7 @@ import { useColors } from '@/hooks/use-colors';
 import { useExpenses } from '@/hooks/use-expenses';
 import { useCategories } from '@/hooks/use-categories';
 import { trpc } from '@/lib/trpc';
-import { Expense, CATEGORY_LABELS, CATEGORY_COLORS } from '@/types/expense';
+import { Expense, ExpenseFormData, CATEGORY_LABELS, CATEGORY_COLORS } from '@/types/expense';
 import { Toast, useToast } from '@/components/toast';
 import { showInstallmentsResult, showMoveResult } from '@/lib/expense-feedback';
 import { TransferModal } from '@/components/transfer-modal';
@@ -176,7 +176,7 @@ export default function BankDetailScreen() {
   }, []);
 
   // O saldo da conta é ajustado pelo servidor (ver server/bank-balance.ts)
-  const handleSaveExpense = useCallback(async (data: Omit<Expense, 'id' | 'date' | 'month'> & { date?: string }) => {
+  const handleSaveExpense = useCallback(async (data: ExpenseFormData) => {
     if (selectedExpense) {
       await updateExpense(selectedExpense.id, data);
       showToast('Despesa atualizada!');
@@ -572,8 +572,8 @@ export default function BankDetailScreen() {
         hidePaymentTypeField={!selectedExpense}
         onClose={() => setModalVisible(false)}
         onSave={handleSaveExpense}
-        onDelete={async (id) => {
-          await deleteExpense(id);
+        onDelete={async (id, scope) => {
+          await deleteExpense(id, scope);
           showToast('Despesa removida', 'info');
         }}
         onMoveToNextMonth={async (id) => showMoveResult(showToast, await moveExpenseToNextMonth(id))}
