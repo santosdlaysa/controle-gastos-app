@@ -6,7 +6,7 @@ import { getDb, type Db } from "./db";
 import { debtsAt } from "./finance/installments";
 import { loadDeductions, loadOpenInstallmentRows, loadRecurrenceActivity, loadRecurrences } from "./finance/loader";
 import { MAX_PROJECTION_MONTHS } from "./finance/projection";
-import { getAlerts, getProjection } from "./planning-db";
+import { getAlerts, getMonthSummary, getProjection } from "./planning-db";
 
 async function requireDb(): Promise<Db> {
   const db = await getDb();
@@ -20,6 +20,21 @@ async function requireDb(): Promise<Db> {
  * o snapshot de planning-db.loadSnapshot); aqui só entrada e autorização.
  */
 export const planningRouter = router({
+  /**
+   * Resumo da competência para a Home (Fase 1): saldo real, renda, despesas do
+   * mês e do seguinte, saldo previsto, orçamento, faturas, parcelas e alertas.
+   * Mês passado não tem previsão; futuro só dentro do horizonte da projeção.
+   */
+  getMonthSummary: protectedProcedure
+    .input(z.object({ month: zCompetence }))
+    .query(async ({ ctx, input }) => {
+      const today = todayISO();
+      if (monthDiff(today.slice(0, 7), input.month) >= MAX_PROJECTION_MONTHS - 1) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Escolha um mês dentro dos próximos ${MAX_PROJECTION_MONTHS - 1} meses` });
+      }
+      return getMonthSummary(await requireDb(), ctx.user.id, today, input.month);
+    }),
+
   /**
    * Projeção mês a mês a partir do mês atual (o saldo real é a base). `from`
    * posterior descarta os meses anteriores a ele; anterior ao mês atual vira o

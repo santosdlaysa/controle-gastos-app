@@ -6,6 +6,7 @@ import { loadBudgetExpenses, loadResolvedBudget, loadResolvedBudgets } from "./b
 import { cardAvailableLimit, listInvoices } from "./card-db";
 import type { Db } from "./db";
 import { computeAlerts } from "./finance/alerts";
+import { ensureMonthMaterialized } from "./finance/materialize";
 import { budgetStatus } from "./finance/budget";
 import {
   loadDeductions,
@@ -28,6 +29,7 @@ import {
   type PurchasePlan,
   type ScenarioComparison,
 } from "./finance/scenario";
+import { monthSummary, summaryMonthsNeeded, type MonthSummary } from "./finance/summary";
 import type { Alert, BudgetStatus, Cents, FinanceSnapshot, ProjectionMonth, SnapshotBank, SnapshotInvoice } from "./finance/types";
 import { loadContributions, loadGoals, loadTargets } from "./goal-db";
 
@@ -280,6 +282,48 @@ export async function getBudgetStatus(db: Db, userId: number, month: Competence,
     loadBudgetExpenses(db, userId, month),
   ]);
   return budgetStatus(resolved, monthExpenses, null, today);
+}
+
+/**
+ * Resumo da competência para a Home (Fase 1): uma leitura só com saldo real,
+ * renda, despesas do mês e do seguinte, saldo previsto, orçamento e limite
+ * seguro, próximas faturas, parcelas terminando e alertas. Lança as
+ * recorrências do mês e do seguinte como expense.getByMonth (idempotente),
+ * para os totais baterem com as listas.
+ */
+export async function getMonthSummary(db: Db, userId: number, today: string, month: Competence): Promise<MonthSummary> {
+  const current = today.slice(0, 7);
+  const next = addMonths(month, 1);
+  await ensureMonthMaterialized(db, userId, month, today);
+  await ensureMonthMaterialized(db, userId, next, today);
+
+  // Alertas sempre olham 12 meses (como planning.getAlerts); mês futuro pode pedir mais
+  const count = Math.min(MAX_PROJECTION_MONTHS, Math.max(ALERTS_HORIZON_MONTHS, summaryMonthsNeeded(month, current)));
+  const [s, expenseRows, overrideRows] = await Promise.all([
+    loadSnapshot(db, userId, today, count),
+    db
+      .select({ month: expenses.month, value: expenses.value, paid: expenses.paid })
+      .from(expenses)
+      .where(and(eq(expenses.userId, userId), inArray(expenses.month, [month, next]))),
+    db
+      .select({ incomeOverride: budgets.incomeOverride })
+      .from(budgets)
+      .where(and(eq(budgets.userId, userId), eq(budgets.month, month), isNotNull(budgets.incomeOverride))),
+  ]);
+  const projection = projectMonths(s, current, count);
+  const currentBudget = currentBudgetStatus(s, projection[0]);
+  const alerts = computeAlerts(s, projection, currentBudget);
+  const budget = month === current && currentBudget ? currentBudget : await getBudgetStatus(db, userId, month, today);
+
+  return monthSummary({
+    s,
+    projection,
+    month,
+    budget,
+    alerts,
+    expenses: expenseRows.map((e) => ({ month: e.month, valueCents: toCents(e.value), paid: e.paid ?? false })),
+    overrideCents: overrideRows[0]?.incomeOverride != null ? toCents(overrideRows[0].incomeOverride) : null,
+  });
 }
 
 export type SimulationResult = ScenarioComparison & {
