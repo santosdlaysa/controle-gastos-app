@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  addDaysISO,
   addMonths,
   clampDay,
+  competenceLabel,
   competenceOfDate,
   daysInMonth,
   monthDiff,
@@ -40,5 +42,17 @@ describe("competência", () => {
     expect(zCompetence.safeParse("2026-12").success).toBe(true);
     expect(zCompetence.safeParse("2026-13").success).toBe(false);
     expect(zCompetence.safeParse("26-12").success).toBe(false);
+  });
+});
+
+describe("competenceLabel e addDaysISO", () => {
+  it("rótulo curto em português", () => {
+    expect(competenceLabel("2027-03")).toBe("mar/2027");
+    expect(competenceLabel("2026-12")).toBe("dez/2026");
+  });
+  it("soma dias atravessando mês, ano e fevereiro bissexto", () => {
+    expect(addDaysISO("2026-12-30", 5)).toBe("2027-01-04");
+    expect(addDaysISO("2028-02-27", 2)).toBe("2028-02-29");
+    expect(addDaysISO("2027-01-10", -30)).toBe("2026-12-11");
   });
 });
