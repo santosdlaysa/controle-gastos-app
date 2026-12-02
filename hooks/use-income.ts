@@ -14,7 +14,7 @@ export function useIncome(month: string) {
   const revenuesQuery = trpc.income.listRevenues.useQuery({ from: month, to: month }, { placeholderData: keepPreviousData });
 
   // Receitas e salário mudam as entradas pendentes do limite seguro do orçamento
-  const invalidateIncome = () => Promise.all([utils.income.invalidate(), utils.budget.getStatus.invalidate()]);
+  const invalidateIncome = () => Promise.all([utils.income.invalidate(), utils.budget.getStatus.invalidate(), utils.planning.invalidate()]);
   // Recebimentos podem somar ao saldo da conta
   const invalidateWithBanks = () =>
     Promise.all([invalidateIncome(), utils.bank.getAll.invalidate(), utils.bank.getById.invalidate()]);

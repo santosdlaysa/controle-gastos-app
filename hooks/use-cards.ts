@@ -26,6 +26,7 @@ export function useCardInvoice(bankId: number, competence: string, enabled = tru
       utils.bank.getById.invalidate(),
       utils.expense.getByMonth.invalidate(),
       utils.budget.getStatus.invalidate(),
+      utils.planning.invalidate(),
     ]);
 
   const payMut = trpc.card.payInvoice.useMutation({ onSuccess: invalidate });

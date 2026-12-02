@@ -578,6 +578,7 @@ export default function BankDetailScreen() {
                     bankUtils.bank.getById.invalidate({ id: bank.id! }),
                     bankUtils.card.invalidate(),
                     bankUtils.budget.getStatus.invalidate(),
+                    bankUtils.planning.invalidate(),
                     ...(cycleChanged ? [bankUtils.expense.getByMonth.invalidate()] : []),
                   ]);
                   setBankReceivedInput('');

@@ -67,7 +67,7 @@ export default function DebtsScreen() {
   const debts = trpc.planning.getDebts.useQuery({ month });
   const recurrences = trpc.recurrence.list.useQuery();
   const invalidate = () =>
-    Promise.all([utils.planning.getDebts.invalidate(), utils.recurrence.list.invalidate(), utils.expense.getByMonth.invalidate()]);
+    Promise.all([utils.planning.invalidate(), utils.recurrence.list.invalidate(), utils.expense.getByMonth.invalidate()]);
   const updateRecurrence = trpc.recurrence.update.useMutation({ onSuccess: invalidate });
   const deleteRecurrence = trpc.recurrence.delete.useMutation({ onSuccess: invalidate });
   // Encerrar pede dois toques (Alert com botões não funciona na web)

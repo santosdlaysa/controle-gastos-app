@@ -17,6 +17,7 @@ export function useGoals(detailId: number | null = null) {
     Promise.all([
       utils.goal.invalidate(),
       utils.budget.getStatus.invalidate(),
+      utils.planning.invalidate(),
       utils.bank.getAll.invalidate(),
       utils.bank.getById.invalidate(),
     ]);

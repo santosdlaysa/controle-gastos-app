@@ -97,24 +97,24 @@ export function useExpenses(month: string) {
 
   // ─── Mutations ──────────────────────────────────────────────────────────────
   // O servidor ajusta o saldo da conta ao criar/editar/excluir despesas de
-  // débito e as compras no crédito mudam as faturas: bancos, cartões e o
-  // status do orçamento (gasto e limite seguro) recarregam junto.
+  // débito e as compras no crédito mudam as faturas: bancos, cartões, o
+  // status do orçamento (gasto e limite seguro) e o planejamento recarregam junto.
   const invalidateBanks = () =>
     Promise.all([
       utils.bank.getAll.invalidate(),
       utils.bank.getById.invalidate(),
       utils.card.invalidate(),
       utils.budget.getStatus.invalidate(),
+      utils.planning.invalidate(),
     ]);
   const invalidateExpenses = () =>
     Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
 
   // Parcelas, recorrências e edições "esta e as próximas" mexem em vários
-  // meses: invalida todos (e a tela de dívidas)
+  // meses: invalida todos (dívidas e planejamento vêm com invalidateBanks)
   const invalidateAllMonths = () =>
     Promise.all([
       utils.expense.getByMonth.invalidate(),
-      utils.planning.getDebts.invalidate(),
       utils.recurrence.list.invalidate(),
       invalidateBanks(),
     ]);
@@ -234,6 +234,7 @@ export function useExpenses(month: string) {
     await Promise.all([
       utils.budget.get.invalidate({ month: targetMonth }),
       utils.budget.getStatus.invalidate({ month: targetMonth }),
+      utils.planning.invalidate(),
       utils.history.getSummaries.invalidate(),
       utils.income.getSummary.invalidate({ month: targetMonth }),
     ]);

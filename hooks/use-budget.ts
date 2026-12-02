@@ -14,7 +14,7 @@ export function useBudget(month: string, options: { status?: boolean; editor?: b
   const monthQuery = trpc.budget.get.useQuery({ month }, { enabled: editor, placeholderData: keepPreviousData });
   const defaultsQuery = trpc.budget.getDefaults.useQuery(undefined, { enabled: editor });
 
-  const invalidate = () => utils.budget.invalidate();
+  const invalidate = () => Promise.all([utils.budget.invalidate(), utils.planning.invalidate()]);
   const updateDefaults = trpc.budget.updateDefaults.useMutation({ onSuccess: invalidate });
   const updateMonth = trpc.budget.updateMonth.useMutation({ onSuccess: invalidate });
 

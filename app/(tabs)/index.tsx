@@ -340,7 +340,7 @@ export default function HomeScreen() {
   const updateBankLimits = trpc.bank.updateLimits.useMutation();
   const reorderBanks = trpc.bank.reorder.useMutation();
   const deleteBankMut = trpc.bank.delete.useMutation({
-    onSuccess: () => Promise.all([bankUtils.bank.getAll.invalidate(), bankUtils.budget.getStatus.invalidate()]),
+    onSuccess: () => Promise.all([bankUtils.bank.getAll.invalidate(), bankUtils.budget.getStatus.invalidate(), bankUtils.planning.invalidate()]),
   });
   const confirmDeleteBank = useCallback((bank: { id: number; name: string; isCredit?: boolean | null; creditLimit?: unknown }) => {
     if (Platform.OS !== 'web') {
@@ -464,7 +464,7 @@ export default function HomeScreen() {
   const invalidateNextMonth = () =>
     Promise.all([
       expUtils.expense.getByMonth.invalidate(),
-      expUtils.planning.getDebts.invalidate(),
+      expUtils.planning.invalidate(),
       expUtils.recurrence.list.invalidate(),
       expUtils.bank.getAll.invalidate(),
     ]);
@@ -1174,6 +1174,16 @@ export default function HomeScreen() {
                 </View>
               </Pressable>
 
+              {/* Planejamento */}
+              <Pressable onPress={() => { closeDrawer(); setTimeout(() => router.push('/planning'), 300); }} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, paddingVertical: 13 }}>
+                  <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: '#0EA5E915', alignItems: 'center', justifyContent: 'center' }}>
+                    <MaterialIcons name="timeline" size={21} color="#0EA5E9" />
+                  </View>
+                  <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Planejamento</Text>
+                </View>
+              </Pressable>
+
               {/* Assistente */}
               <Pressable onPress={() => { closeDrawer(); setTimeout(() => router.navigate('/(tabs)/assistant'), 300); }} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, paddingVertical: 13 }}>
@@ -1404,7 +1414,7 @@ export default function HomeScreen() {
                     return;
                   }
                   // O saldo das contas entra no limite seguro do orçamento
-                  await Promise.all([bankUtils.bank.getAll.invalidate(), bankUtils.budget.getStatus.invalidate()]);
+                  await Promise.all([bankUtils.bank.getAll.invalidate(), bankUtils.budget.getStatus.invalidate(), bankUtils.planning.invalidate()]);
                   setBankReceivedInput('');
                   setBankBalanceEditVisible(false);
                   showToast('Saldo atualizado!');
