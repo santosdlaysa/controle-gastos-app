@@ -301,8 +301,9 @@ O comando `pnpm dev` inicia o servidor Express (porta 3000+) e o Metro bundler (
 | `pnpm check` | Verifica tipos TypeScript sem compilar |
 | `pnpm lint` | Executa ESLint |
 | `pnpm format` | Formata o código com Prettier |
-| `pnpm test` | Executa testes com Vitest |
-| `pnpm db:push` | Aplica o schema no banco de dados |
+| `pnpm test` | Executa testes com Vitest (integração só com `TEST_DATABASE_URL`) |
+| `pnpm test:db` | Sobe o Postgres **local** de testes no Docker (`orgenyx-test-pg`, porta 54329) |
+| `pnpm db:push` | Aplica o schema do Drizzle no banco do `.env`. **Não use em produção:** o schema de produção é aplicado pelo `server/db-migrate.ts` no boot |
 | `pnpm qr` | Gera QR Code para acesso mobile |
 
 ---
@@ -322,11 +323,23 @@ Crie um arquivo `.env` na raiz do projeto com as seguintes variáveis:
 | `OWNER_OPEN_ID` | Não | OpenID do dono do app (recebe role `admin`) |
 | `PLUGGY_CLIENT_ID` | Não | Client ID da conta Pluggy |
 | `PLUGGY_CLIENT_SECRET` | Não | Client Secret da conta Pluggy |
+| `CORS_ORIGINS` | Sim (produção) | Origens permitidas, separadas por vírgula (domínio do app web e do painel). Endereços locais são sempre aceitos |
+| `RESEND_API_KEY` | Não | Envio do código de recuperação de senha. Sem ela o e-mail não é enviado (e o código nunca vai para o log) |
+| `RESEND_FROM` | Não | Remetente dos e-mails (padrão `onboarding@resend.dev`, que só entrega para o dono da conta Resend) |
 | `ASSISTANT_API_KEY` | Não | Chave do provedor de IA do assistente. Sem ela (e sem `BUILT_IN_FORGE_API_KEY`), o assistente fica indisponível |
 | `ASSISTANT_API_URL` | Não | Base de uma API compatível com o chat/completions da OpenAI. Aceita a base (`https://api.openai.com`), a base com versão (`https://openrouter.ai/api/v1`) ou o endpoint completo. Padrão: `https://api.openai.com`. Só vale junto com `ASSISTANT_API_KEY`; sem ela, chave e endereço vêm de `BUILT_IN_FORGE_*` (a chave nunca vai para o host de outro provedor) |
 | `ASSISTANT_MODEL` | Não | Modelo com suporte a function calling. Padrão: `gpt-4o-mini` (sem `ASSISTANT_API_KEY`: `BUILT_IN_FORGE_MODEL`) |
 | `ASSISTANT_MAX_TOKENS` | Não | Máximo de tokens por resposta. Padrão: `1024` |
 | `ASSISTANT_SEND_THINKING` | Não | `true` envia o campo não padrão `thinking` (só para provedores que o aceitam). Padrão: desligado |
+| `BUILT_IN_FORGE_API_KEY`, `BUILT_IN_FORGE_API_URL`, `BUILT_IN_FORGE_MODEL` | Não | Provedor alternativo do assistente, usado quando não há `ASSISTANT_API_KEY` |
+
+### Testes
+
+| Variável | Descrição |
+|----------|-----------|
+| `TEST_DATABASE_URL` | Postgres **local** dos testes de integração: `postgres://postgres:test@localhost:54329/orgenyx_test` (suba com `pnpm test:db`). Os testes recusam host que não seja local e nunca usam o `DATABASE_URL` do `.env` |
+
+O modelo de todas as variáveis está em `.env.example`.
 
 ### Expo (cliente)
 
@@ -396,6 +409,19 @@ Tela principal com:
 - Botão para adicionar nova entrada
 - Resumo: total ganho vs. total gasto no mês
 - Exportação para CSV e PDF
+
+### Telas do planejamento financeiro
+
+| Rota | Tela | Acesso |
+|------|------|--------|
+| `/income` | Renda: salário bruto/líquido, descontos em folha, receitas previstas e recebidas | Home (cartão de renda), Configurações |
+| `/debts` | Parcelas e dívidas: restante, parcela mensal e valor liberado no término | Home (Parcelas), Planejamento |
+| `/planning` | Projeção de 3 a 36 meses, gráficos, resumo e alertas | Home, menu lateral |
+| `/goals` | Metas: aportes, resgates, meta do mês e reserva de saldo | Home, menu lateral |
+| `/simulator` | "Posso comprar?": veredito e saldo com e sem a compra | Home, menu lateral, Planejamento |
+| `/bank/[id]` | Detalhe da conta; no cartão, fatura por competência, pagamento, estornos e importação de PDF | Home, Bancos |
+
+A Home ganhou seletor de competência e os cartões "Saldo em contas", "Previsto para o fim do mês", "Orçamento variável e limite seguro", alertas, renda e despesas, "A pagar", próximas faturas e parcelas terminando, todos vindos de `planning.getMonthSummary`. Detalhes em `docs/FUNCIONALIDADES.md`.
 
 ### Modal de Despesa
 
@@ -571,6 +597,27 @@ Todas as rotas marcadas como **Protegido** exigem `Authorization: Bearer <token>
 | `admin.getTableData` | Query | Protegido | Retorna até 100 linhas de uma tabela |
 | `admin.executeSQL` | Mutation | Protegido | Executa SQL arbitrário (admin only) |
 
+#### Planejamento financeiro (evolução)
+
+Valores em **centavos inteiros** (`...Cents`). Todas protegidas e filtradas por `ctx.user.id`; nenhuma aceita `userId`.
+
+| Router | Procedures |
+|--------|------------|
+| `expense` (estendido) | `create` com `installments`, `update`/`delete` com `scope` (`this`, `thisAndFuture`, `all`), `generateInstallments`, `copyToNextMonth`, `getByBank` com `bankId` |
+| `recurrence` | `list`, `create`, `update`, `delete` (despesas recorrentes, geradas sob demanda) |
+| `bank` (estendido) | `getById` (só do usuário), `updateLimits` com `closingDay`/`dueDay`, `transfer` em transação |
+| `card` | `getSummaries`, `getInvoice`, `listInvoices`, `payInvoice`, `deletePayment`, `addCredit`, `deleteCredit`, `importPreview`, `importConfirm` |
+| `income` (estendido) | `updateProfile`, `getSummary`, `listDeductions`, `upsertDeduction`, `deleteDeduction`, `listRevenues`, `upsertRevenue`, `deleteRevenue`, `markReceived`, `unmarkReceived` |
+| `budget` (estendido) | `getStatus` (limite seguro), `getDefaults`, `updateDefaults`, `updateMonth` |
+| `goal` | `list`, `get`, `upsert`, `delete`, `contribute`, `deleteContribution`, `setMonthlyTarget` |
+| `planning` | `getMonthSummary` (Home), `getProjection` (até 36 meses), `getAlerts`, `getDebts` |
+| `simulation` | `run` (não grava nada), `confirmPurchase` (idempotente) |
+| `assistant` | `status`, `chat` (ferramentas somente leitura) |
+
+`admin.*` exige `role = admin` (o dono, `OWNER_OPEN_ID`); `migration.applyMigrations` foi removido.
+
+Os cálculos ficam em funções puras de `server/finance/` (projeção, faturas, orçamento, metas, parcelas, renda, simulação, alertas); `server/planning-db.ts` monta o snapshot do banco e é o serviço central usado pelas telas e pelo assistente.
+
 ### Exemplo de uso no cliente
 
 ```tsx
@@ -694,18 +741,35 @@ O banco de dados é PostgreSQL, hospedado no Render.com. O schema é gerenciado 
 | `date` | varchar(30) | Data ISO |
 | `month` | varchar(7) | Formato `"YYYY-MM"` |
 
+#### Tabelas novas (evolução)
+
+| Tabela | Conteúdo |
+|--------|----------|
+| `app_migrations` | Backfills de dados já executados (cada um roda uma vez) |
+| `payroll_deductions` | Descontos em folha (natureza, valor, início/término, parcelas, situação) |
+| `revenues`, `revenue_receipts` | Receitas (recorrentes, extras, extraordinárias) e recebimentos por competência, com a conta em que o valor entrou |
+| `expense_recurrences`, `expense_recurrence_skips` | Regras de despesas recorrentes e meses excluídos |
+| `credit_card_invoices`, `credit_card_payments`, `card_credits` | Faturas por competência, pagamentos (idempotentes por `clientRequestId`) e estornos/créditos |
+| `budget_defaults`, `category_budget_defaults` | Orçamento padrão (total, variável, margem) e por categoria |
+| `financial_goals`, `goal_contributions`, `goal_monthly_targets` | Metas, aportes/resgates e meta por competência |
+
+Colunas novas (aditivas): `expenses` (`balanceApplied`, `bankId`, `installmentGroupId`, `installmentNumber`, `installmentTotal`, `installmentEndMonth`, `recurrenceId`, `paidWithBenefit`, `invoiceMonth`), `banks` (`closingDay`, `dueDay`, `balanceUpdatedAt`), `incomes` (`grossSalary`, `salaryMode`, `netReferenceMonth`, `salaryDay`, `salaryBankId`, `benefitDay`), `budgets` (`variableBudget`), `password_reset_tokens` (`codeHash`, `attempts`). As colunas `numeric` novas são `numeric(12,2)`; os cálculos são feitos em centavos inteiros (`shared/money.ts`).
+
 ### Comandos
 
+O schema é aplicado **automaticamente no boot** do servidor por `server/db-migrate.ts` (`ensureSchema`): SQL idempotente (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`) e backfills registrados em `app_migrations`. Mudanças são sempre aditivas: nada é apagado nem renomeado. `drizzle/schema.ts` reflete o mesmo schema para os tipos.
+
 ```bash
-# Aplicar schema no banco (criar/atualizar tabelas)
-pnpm db:push
+# Testes de integração (Postgres local no Docker, nunca o de produção)
+pnpm test:db
+TEST_DATABASE_URL=postgres://postgres:test@localhost:54329/orgenyx_test pnpm test
 ```
 
 ### Notas sobre o banco
 
 - Valores numéricos retornados pelo Drizzle como `string` — use `parseFloat()` no cliente
 - IDs retornados como `number` — converta com `.toString()` para compatibilidade com a UI
-- SSL obrigatório para conexão com Render.com (`rejectUnauthorized: false` no config)
+- SSL ligado para hosts remotos (Render) e desligado para `localhost` (`pgSslOption` em `server/db.ts`)
 
 ---
 
@@ -789,27 +853,24 @@ const { entries, totalEarnings, totalExpenses, create, update, remove } =
 
 A aba `/assistant` oferece um chat com IA contextualizado nos dados financeiros do mês.
 
-### Contexto injetado automaticamente
+### Ferramentas (somente leitura)
 
-- Renda total (salário + vale + outros)
-- Total de despesas e saldo
-- Orçamento do mês e percentual utilizado
-- Resumo por categoria (ordenado por valor)
+O modelo consulta os dados por ferramentas executadas no servidor (`server/assistant/tools.ts`): resumo do mês, despesas e gastos por categoria, orçamento e limite seguro, faturas, dívidas, metas, projeção, alertas, simulação de compra e `propose_expense` (rascunho de lançamento validado, sem gravar). O usuário vem sempre da sessão.
 
 ### Fluxo
 
-1. Usuário abre a aba "Assistente"
-2. O cliente envia as mensagens + mês atual via `assistant.chat`
-3. O servidor busca dados do banco em paralelo e monta um `systemPrompt`
-4. O prompt é enviado ao LLM (OpenAI) via `invokeLLM`
-5. A resposta em texto é retornada ao cliente
+1. O cliente envia as últimas mensagens via `assistant.chat`
+2. O servidor chama o provedor (`invokeLLM`) com as ferramentas e executa as que o modelo pedir (até 5 rodadas)
+3. A resposta volta em texto; sugestões de lançamento só são gravadas quando o usuário confirma no app
+4. Limite de 6 mensagens por minuto e 30 por hora por usuário
 
 ### Arquivo relacionado
 
 | Arquivo | Descrição |
 |---------|-----------|
 | `app/(tabs)/assistant.tsx` | Tela de chat |
-| `server/assistant-router.ts` | Roteador tRPC + montagem do contexto |
+| `server/assistant-router.ts` | Roteador tRPC (`status`, `chat`) |
+| `server/assistant/chat.ts`, `server/assistant/tools.ts` | Conversa, prompt e ferramentas |
 | `server/_core/llm.ts` | Wrapper do cliente OpenAI |
 
 ---
