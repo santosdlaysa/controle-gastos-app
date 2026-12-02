@@ -36,6 +36,12 @@ import { formatBRL, fromCents, parseBRL, toCents } from '@/shared/money';
 import * as Haptics from 'expo-haptics';
 import { AdBanner } from '@/components/ad-banner';
 import { usePurchases } from '@/hooks/use-purchases';
+import { useMonthSummary } from '@/hooks/use-planning';
+import { MonthSelector } from '@/components/home/month-selector';
+import { brl, monthName, SummaryGate, type SummaryState } from '@/components/home/home-card';
+import { BudgetCard, ForecastCard, IncomeExpensesCard } from '@/components/home/month-cards';
+import { AlertsCard, EndingInstallmentsCard, InvoicesCard, PlanningShortcuts } from '@/components/home/commitments';
+import { PendingExpensesCard } from '@/components/home/pending-expenses';
 
 const BANK_PALETTE = ['#6366F1','#EC4899','#F59E0B','#10B981','#3B82F6','#EF4444','#8B5CF6','#14B8A6','#F97316','#06B6D4'];
 function bankColor(name: string) {
@@ -283,9 +289,17 @@ function DebtorsShortcut() {
   );
 }
 
+/** Último mês que o resumo da Home aceita (o servidor projeta até 36 meses, contando o seguinte). */
+const MAX_MONTHS_AHEAD = 34;
+
 export default function HomeScreen() {
   const router = useRouter();
   const currentMonth = getCurrentMonth();
+  // Competência exibida na Home (renda, despesas, previsto, orçamento)
+  const [month, setMonth] = useState(currentMonth);
+  const summaryQuery = useMonthSummary(month);
+  const summaryState: SummaryState = summaryQuery;
+  const summary = summaryQuery.summary;
   const { user, logout } = useAuthContext();
   const { isPremium } = usePurchases();
   const [menuVisible, setMenuVisible] = useState(false);
@@ -433,9 +447,9 @@ export default function HomeScreen() {
     showToast('Ordem salva!');
   }
 
-  const { expenses, loading, addExpense, updateExpense, deleteExpense, moveExpenseToNextMonth, generateRemainingInstallments } = useExpenses(currentMonth);
+  const { expenses, loading, addExpense, updateExpense, deleteExpense, moveExpenseToNextMonth, generateRemainingInstallments } = useExpenses(month);
 
-  const nextMonth = useMemo(() => addMonths(currentMonth, 1), [currentMonth]);
+  const nextMonth = useMemo(() => addMonths(month, 1), [month]);
   const { data: nextMonthExpenses = [] } = trpc.expense.getByMonth.useQuery({ month: nextMonth });
   const nextMonthTotal = useMemo(() => nextMonthExpenses.reduce((sum, e) => sum + parseFloat(String(e.value)), 0), [nextMonthExpenses]);
   const [editNextMonthVisible, setEditNextMonthVisible] = useState(false);
@@ -522,12 +536,27 @@ export default function HomeScreen() {
     await Promise.all([
       bankUtils.bank.getAll.invalidate(),
       expUtils.expense.getByMonth.invalidate(),
+      expUtils.planning.invalidate(),
     ]);
 
     setRefreshing(false);
   }, [bankUtils, expUtils]);
 
   const unbankedExpenses = useMemo(() => expenses.filter(e => !e.bank), [expenses]);
+
+  // Marcar como paga direto na Home (atualização otimista em useExpenses; não mexe no saldo)
+  const handleMarkPaid = useCallback(async (exp: Expense) => {
+    try {
+      await updateExpense(exp.id, { paid: true });
+      showToast('Despesa marcada como paga');
+    } catch {
+      Alert.alert('Erro', 'Não foi possível marcar a despesa como paga. Tente novamente.');
+    }
+  }, [updateExpense, showToast]);
+  const openExpenseEdit = useCallback((exp: Expense) => {
+    setSelectedExpense(exp);
+    setEditExpenseVisible(true);
+  }, []);
 
   const bankSummaries = useMemo(() => {
     const result: Record<string, { debitTotal: number; creditTotal: number }> = {};
@@ -580,6 +609,7 @@ export default function HomeScreen() {
               <MaterialIcons name="menu" size={22} color="rgba(255,255,255,0.95)" />
             </Pressable>
           </View>
+          <MonthSelector month={month} current={currentMonth} max={addMonths(currentMonth, MAX_MONTHS_AHEAD)} onChange={setMonth} />
         </View>
 
         {/* CONTENT */}
@@ -624,6 +654,15 @@ export default function HomeScreen() {
                   </View>
                 </Pressable>
               )}
+              {/* Sem conta, a Home continua útil: despesas em dinheiro/empréstimo, renda e orçamento */}
+              <View style={{ width: '100%', gap: 16, marginTop: 12 }}>
+                <PlanningShortcuts onPlanning={() => router.push('/planning')} onGoals={() => router.push('/goals')} onSimulator={() => router.push('/simulator')} />
+                <SummaryGate state={summaryState}>
+                  {(sm) => <IncomeExpensesCard summary={sm} onPressIncome={() => router.push('/income')} />}
+                </SummaryGate>
+                <PendingExpensesCard month={month} expenses={expenses} labelMap={labelMap} onTogglePaid={handleMarkPaid} onPress={openExpenseEdit} />
+                {summary && <BudgetCard summary={summary} onPress={() => router.navigate('/(tabs)/categories')} />}
+              </View>
             </View>
           ) : (() => {
             const banks = (orderedBanks.length > 0 ? orderedBanks : allBanks).filter(b => b.id != null);
@@ -635,8 +674,9 @@ export default function HomeScreen() {
               const s = bankSummaries[b.name] ?? { debitTotal: 0, creditTotal: 0 };
               return b.debitBalance != null || s.debitTotal > 0;
             });
+            // Mesmo critério do servidor (saldo real): contas que não são cartão, com saldo informado
             const totalAvailable = banks.reduce((sum, b) => {
-              return sum + (b.debitBalance != null ? parseFloat(String(b.debitBalance)) : 0);
+              return sum + (!b.isCredit && b.debitBalance != null ? parseFloat(String(b.debitBalance)) : 0);
             }, 0);
             const faturaTotal = Object.values(bankSummaries).reduce((sum, s) => sum + s.creditTotal, 0);
             const quickActions: { icon: React.ComponentProps<typeof MaterialIcons>['name']; label: string; color: string; onPress: () => void }[] = [
@@ -659,22 +699,32 @@ export default function HomeScreen() {
                 >
                 <View style={{ backgroundColor: colors.surface, borderRadius: 24, padding: 20, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.07, shadowRadius: 16, elevation: 3 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    <Text style={{ fontSize: 11, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 }}>Saldo disponível</Text>
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 }}>Saldo em contas hoje</Text>
                     <MaterialIcons name="edit" size={12} color={colors.muted} />
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
                     <Text numberOfLines={1} adjustsFontSizeToFit style={{ flex: 1, fontSize: 34, fontWeight: '800', color: colors.foreground, letterSpacing: -1.2 }}>
-                      R$ {fmt(totalAvailable)}
+                      {summary ? brl(summary.realBalanceCents) : `R$ ${fmt(totalAvailable)}`}
                     </Text>
                     <View style={{ width: 46, height: 46, borderRadius: 16, backgroundColor: '#0a7ea415', alignItems: 'center', justifyContent: 'center', marginLeft: 12 }}>
                       <MaterialIcons name="account-balance-wallet" size={24} color="#0a7ea4" />
                     </View>
                   </View>
+                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }}>
+                    {summary?.balanceUpdatedAt
+                      ? `Saldo real informado · atualizado em ${new Date(summary.balanceUpdatedAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`
+                      : 'Saldo real informado nas contas'}
+                    {summary && summary.accountsWithoutBalance > 0 ? ` · ${summary.accountsWithoutBalance} sem saldo` : ''}
+                    {' · não inclui limite de cartão'}
+                  </Text>
+                  {summary != null && summary.restrictedBenefitCents > 0 && (
+                    <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Vale/benefício (à parte): {brl(summary.restrictedBenefitCents)}</Text>
+                  )}
                   <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 18, gap: 16 }}>
                     <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' }} />
                       <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 10, color: colors.muted, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 }}>Faturas</Text>
+                        <Text style={{ fontSize: 10, color: colors.muted, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 }}>Crédito em {monthName(month).slice(0, 3)}</Text>
                         <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: 15, fontWeight: '700', color: colors.foreground }}>R$ {fmt(faturaTotal)}</Text>
                       </View>
                     </View>
@@ -690,6 +740,14 @@ export default function HomeScreen() {
                 </View>
                 </Pressable>
 
+                {/* ── Saldo previsto do mês (projeção) ── */}
+                <SummaryGate state={summaryState}>
+                  {(sm) => <ForecastCard summary={sm} onPress={() => router.push('/planning')} />}
+                </SummaryGate>
+
+                {/* ── Orçamento variável e limite seguro ── */}
+                {summary && <BudgetCard summary={summary} onPress={() => router.navigate('/(tabs)/categories')} />}
+
                 {/* ── Ações rápidas ── */}
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                   {quickActions.map((a) => (
@@ -702,27 +760,20 @@ export default function HomeScreen() {
                   ))}
                 </View>
 
-                {/* ── Posso comprar? (simulador) ── */}
-                <Pressable
-                  onPress={() => router.push('/simulator')}
-                  accessibilityRole="button"
-                  accessibilityHint="Simula uma compra antes de fazer"
-                  style={({ pressed }) => [{ opacity: pressed ? 0.85 : 1 }]}
-                >
-                  <View style={{ backgroundColor: colors.surface, borderRadius: 20, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 2 }}>
-                    <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: '#F9731615', alignItems: 'center', justifyContent: 'center' }}>
-                      <MaterialIcons name="shopping-bag" size={22} color="#F97316" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 15, fontWeight: '700', color: colors.foreground }}>Posso comprar?</Text>
-                      <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>Simule à vista ou parcelado antes de comprar</Text>
-                    </View>
-                    <MaterialIcons name="chevron-right" size={22} color={colors.muted} />
-                  </View>
-                </Pressable>
+                {/* ── Planejamento, Metas e Posso comprar? ── */}
+                <PlanningShortcuts onPlanning={() => router.push('/planning')} onGoals={() => router.push('/goals')} onSimulator={() => router.push('/simulator')} />
+
+                {/* ── Alertas ── */}
+                {summary && <AlertsCard summary={summary} onSeeAll={() => router.push('/planning')} />}
 
                 {/* ── Ad Banner ── */}
                 {!isPremium && <AdBanner />}
+
+                {/* ── Renda e despesas do mês ── */}
+                {summary && <IncomeExpensesCard summary={summary} onPressIncome={() => router.push('/income')} />}
+
+                {/* ── A pagar no mês (marcar como paga) ── */}
+                <PendingExpensesCard month={month} expenses={expenses} labelMap={labelMap} onTogglePaid={handleMarkPaid} onPress={openExpenseEdit} />
 
                 {/* ── Próximo Mês ── */}
                 {nextMonthExpenses.length > 0 && (
@@ -734,6 +785,11 @@ export default function HomeScreen() {
                         <Text style={{ fontSize: 24, fontWeight: '900', color: '#EF4444', letterSpacing: -0.5, marginTop: 2 }}>
                           R$ {fmt(nextMonthTotal)}
                         </Text>
+                        {summary?.nextMonthClosingCents != null && (
+                          <Text style={{ fontSize: 11, color: colors.muted }}>
+                            Saldo previsto no fim do mês: <Text style={{ fontWeight: '700', color: summary.nextMonthClosingCents < 0 ? '#EF4444' : colors.foreground }}>{brl(summary.nextMonthClosingCents)}</Text>
+                          </Text>
+                        )}
                       </View>
                       <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#EF444415', alignItems: 'center', justifyContent: 'center' }}>
                         <MaterialIcons name="calendar-today" size={22} color="#EF4444" />
@@ -741,6 +797,10 @@ export default function HomeScreen() {
                     </View>
                   </Pressable>
                 )}
+
+                {/* ── Próximas faturas e parcelas terminando ── */}
+                {summary && <InvoicesCard summary={summary} onPressInvoice={(id) => router.push(`/bank/${id}`)} />}
+                {summary && <EndingInstallmentsCard summary={summary} onPress={() => router.push('/debts')} />}
 
                 {/* ── Cartões de Crédito ── */}
                 {creditCards.length > 0 && (
@@ -1037,7 +1097,7 @@ export default function HomeScreen() {
         onClose={() => { setEditNextMonthVisible(false); setSelectedNextMonthExpense(undefined); }}
         onSave={async (data) => {
           if (selectedNextMonthExpense) {
-            if (selectedNextMonthExpense.month === currentMonth) {
+            if (selectedNextMonthExpense.month === month) {
               await updateExpense(selectedNextMonthExpense.id, data);
               showToast('Despesa atualizada!');
               return;
@@ -1060,7 +1120,7 @@ export default function HomeScreen() {
           }
         }}
         onDelete={async (id, scope) => {
-          if (selectedNextMonthExpense?.month === currentMonth) {
+          if (selectedNextMonthExpense?.month === month) {
             await deleteExpense(id, scope);
             setEditNextMonthVisible(false);
             setSelectedNextMonthExpense(undefined);
@@ -1078,7 +1138,7 @@ export default function HomeScreen() {
       <ExpenseModal
         visible={editExpenseVisible}
         expense={selectedExpense}
-        month={currentMonth}
+        month={month}
         onClose={() => { setEditExpenseVisible(false); setSelectedExpense(undefined); }}
         onSave={async (data) => { if (selectedExpense) { await updateExpense(selectedExpense.id, data); showToast('Despesa atualizada!'); } }}
         onDelete={async (id, scope) => { await deleteExpense(id, scope); showToast('Despesa removida', 'info'); }}
@@ -1089,7 +1149,7 @@ export default function HomeScreen() {
       {/* ExpenseModal para criar despesa rápida (FAB) — banco/cartão opcional */}
       <ExpenseModal
         visible={addExpenseVisible}
-        month={currentMonth}
+        month={month}
         allowMonthSelection
         onClose={() => setAddExpenseVisible(false)}
         onSave={async (data) => { await addExpense(data); showToast('Despesa adicionada!'); }}
@@ -1332,11 +1392,11 @@ export default function HomeScreen() {
                 <MaterialIcons name="account-balance-wallet" size={20} color="#0a7ea4" />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 16, fontWeight: '700', color: colors.foreground }}>Saldo disponível</Text>
+                <Text style={{ fontSize: 16, fontWeight: '700', color: colors.foreground }}>Saldo em contas</Text>
                 <Text style={{ fontSize: 12, color: colors.muted }}>Toque em uma conta para editar o saldo</Text>
               </View>
               <Text style={{ fontSize: 16, fontWeight: '800', color: colors.foreground }}>
-                R$ {fmt(balanceBanks.reduce((sum, b) => sum + (b.debitBalance != null ? parseFloat(String(b.debitBalance)) : 0), 0))}
+                R$ {fmt(balanceBanks.reduce((sum, b) => sum + (!b.isCredit && b.debitBalance != null ? parseFloat(String(b.debitBalance)) : 0), 0))}
               </Text>
             </View>
             <ScrollView style={{ paddingHorizontal: 16 }} showsVerticalScrollIndicator={false}>
