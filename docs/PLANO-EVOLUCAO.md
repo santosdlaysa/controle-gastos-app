@@ -736,6 +736,21 @@ type BudgetStatus = {
 
 Configurações → "Orçamento": "Padrão (todo mês)" e "Ajuste deste mês", campo "Orçamento de gastos variáveis" e "Margem de segurança". Categorias mostra origem (padrão/ajuste). Home card 3 usa `BudgetStatus`.
 
+### 6.3 Como foi implementado (Fase 6, entregue)
+
+Arquivos: `server/finance/budget.ts` (puras: `resolveBudget`, `daysRemaining`, `pendingInflows`, `pendingOutflows`, `budgetStatus`), `server/finance/status.ts` (`expenseStatus`, regra 0.3), tipos `ResolvedBudget`/`CashPosition`/`BudgetStatus` em `server/finance/types.ts`, `server/budget-db.ts` (leitura e escritas), `server/budget-router.ts`, `hooks/use-budget.ts`. Schema e backfill `2026-12-budget-defaults` como em 6.1. Ajustes em relação ao desenho acima (motivo na seção 13):
+
+- **A Fase 5 ainda não existe** (`projection.ts`/`loader.loadSnapshot`). As entradas e saídas pendentes do mês corrente são calculadas por `pendingInflows`/`pendingOutflows` em `budget.ts`, com as mesmas regras da 5.2 para o mês corrente (R1 crédito só pela fatura, R3 recorrência materializada não duplica, R4 desconto em folha não é saída, R5 benefício fora, R7 despesa sem conta é saída normal). Quando `projectMonths` existir, ele deve reutilizar essas funções (ou o limite seguro passa a ler a linha do mês corrente da projeção) para que os dois cálculos não divirjam.
+- **Entradas pendentes:** renda fixa (override do mês, ou líquido + outras) só enquanto o dia do salário não chegou; sem `salaryDay`, considera recebida. Receitas não recebidas e não restritas com status `confirmado`/`previsto`; as `estimado` ficam de fora (limite conservador). Vale nunca entra.
+- **Saídas pendentes:** despesas do mês com status `confirmado` (exceto `paidWithBenefit`); crédito de cartão só pela fatura que **vence** no mês (`total − pago` + `forecastCents` de `card.listInvoices`); recorrências fora de cartão ainda não lançadas e não puladas, mesmo com o dia já passado. Crédito sem cartão cadastrado é tratado como despesa comum.
+- **Aportes de meta:** `plannedGoalsCents = 0` até a Fase 7, que deve preencher esse campo em `loadCashPosition`.
+- **Caixa só no mês corrente:** mês futuro não tem saldo projetado (sem Fase 5), então o limite usa só o orçamento variável (`safeBasis = 'budget'`); mês passado devolve `safeBasis = 'closed'` e zeros. Sem nenhuma conta com saldo informado, o caixa é `null`. `BudgetStatus` ganhou campos aditivos: `month`, `totalSource`, `totalSpentCents`, `totalRemainingCents`, `fixedSpentCents`, `variableSource`, `safetyMarginCents`, `cashAvailableCents`, `cash` (detalhe do cálculo), `safeBasis` e `exceeded` por categoria. `source` da categoria é `null` quando ela só tem gasto, sem limite.
+- **Gasto por categoria e total** somam todas as despesas do mês (`expenses.month`), como a tela de Categorias; o gasto variável (S) exclui `paidWithBenefit`. Despesa sem `expenseType` conta como compromisso fixo.
+- **Margem de segurança** só existe no padrão (`budget_defaults.safetyMargin`), não por mês.
+- **Escritas:** `updateDefaults` e `updateMonth` mexem só nos campos enviados. `null` remove: no padrão, sem limite; no mês, volta a usar o padrão (total grava 0 para preservar o `incomeOverride` da linha; variável grava NULL; categoria apaga a linha do mês). No padrão, categoria com 0 também sai. Categorias são gravadas uma a uma (upsert), não substituem o conjunto. Valores limitados a `numeric(10,2)` (colunas antigas de `budgets`). `budget.get` devolve `resolved` além das linhas do mês; `updateTotal`/`updateCategories` seguem gravando só o mês.
+- **Backfill:** total do mês mais recente com `totalBudget > 0`; categorias do mês mais recente que tem alguma categoria com valor > 0 (podem ser meses diferentes). Só para quem ainda não tem padrão.
+- **UI:** Configurações → "Orçamento" alterna entre "Padrão (todo mês)" e "Ajuste de <mês>"; no ajuste, campo vazio usa o padrão, mostrado como dica abaixo do rótulo. Categorias ganhou o resumo "Limite seguro para gastar" (por dia, por semana, como foi calculado), gastos variáveis × orçamento, compromissos fixos e limite total; cada categoria mostra a origem do limite (padrão ou ajuste do mês). `useExpenses` deixou de expor `budget`/`categoryBudgets`/`updateBudget`/`updateCategoryBudgets` (substituídos por `useBudget`). A Home ainda não tem o card 3 (Fase 1 não implementada).
+
 ---
 
 ## Fase 7: Metas
@@ -964,3 +979,8 @@ Antes de cada commit: `pnpm check`, `pnpm lint`, `pnpm test` (com `TEST_DATABASE
 | 02/12/2026 | Fatura paga também quando o pago supera o total (estorno posterior) | Estorno depois de quitar não pode reabrir a fatura |
 | 02/12/2026 | Excluir cartão apaga faturas, pagamentos e créditos dele | O cartão deixou de existir; as despesas continuam com o nome (texto) |
 | 02/12/2026 | `recurrenceForecast` em `materialize.ts` | `card.ts` não importa `materialize.ts` (evita ciclo de módulos) |
+| 02/12/2026 | Fase 6 antes da Fase 5: entradas/saídas pendentes do mês corrente em `server/finance/budget.ts` (`pendingInflows`/`pendingOutflows`) | O limite seguro precisa do caixa do mês e `projectMonths` ainda não existe; as funções seguem as regras da 5.2 e devem ser reutilizadas pela projeção |
+| 02/12/2026 | Limite seguro ignora receitas `estimado` e considera recebida a renda fixa sem dia de salário | Limite seguro é conservador: na dúvida, não conta com dinheiro que pode não entrar |
+| 02/12/2026 | Caixa do limite seguro só no mês corrente; mês futuro usa só o orçamento variável | Sem projeção (Fase 5) não há saldo de abertura confiável para meses futuros |
+| 02/12/2026 | `BudgetStatus` com campos extras (`cash`, `safeBasis`, totais e fixos) | A UI explica como o limite foi calculado sem refazer conta no app |
+| 02/12/2026 | Categorias de orçamento gravadas uma a uma (`null` remove) em `updateDefaults`/`updateMonth` | Ajuste de uma categoria não apaga as demais nem o padrão |
