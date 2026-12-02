@@ -173,7 +173,8 @@ export type BudgetExpense = {
  * Fórmulas (6.2), para a competência `m` e hoje `today`:
  *   S  = Σ despesas variáveis do mês (exceto pagas com benefício)
  *   restanteVariavel = max(0, V − S)
- *   caixaDisponivel  = saldoReal + entradasPendentes − saídasPendentes − metas − margem
+ *   caixaDisponivel  = saldoReal + entradasPendentes − saídasPendentes − guardadoEmMetas
+ *                      − aportesDeMetaQueFaltamNoMês − margem
  *   limiteSeguro     = V definido ? max(0, min(restante, caixa)) : max(0, caixa)
  *   limiteDiario     = floor(limiteSeguro / r); limiteSemanal = diário × min(7, r)
  * Sem saldo informado (ou mês futuro, sem projeção) o caixa é desconhecido e o
@@ -204,7 +205,7 @@ export function budgetStatus(
 
   const cashAvailableCents =
     cash && cash.realBalanceCents != null && r > 0
-      ? cash.realBalanceCents + cash.pendingInCents - cash.pendingOutCents - cash.plannedGoalsCents - resolved.safetyMarginCents
+      ? cash.realBalanceCents + cash.pendingInCents - cash.pendingOutCents - cash.reservedGoalsCents - cash.plannedGoalsCents - resolved.safetyMarginCents
       : null;
 
   let safeBasis: SafeBasis;

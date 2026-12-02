@@ -11,6 +11,7 @@ import {
 import type { Competence } from "../shared/competence";
 import { centsToDecimal, toCents } from "../shared/money";
 import { listInvoices } from "./card-db";
+import { goalsCashForMonth } from "./goal-db";
 import type { Db, DbTx } from "./db";
 import {
   budgetStatus,
@@ -122,7 +123,7 @@ async function loadMonthExpenses(db: Executor, userId: number, month: Competence
 /**
  * Dinheiro do mês corrente: saldo real das contas, entradas pendentes e
  * obrigações pendentes (despesas, faturas que vencem no mês e recorrências
- * ainda não lançadas). Aportes de meta entram na Fase 7.
+ * ainda não lançadas), além do dinheiro guardado e a guardar em metas.
  */
 async function loadCashPosition(
   db: Executor,
@@ -131,7 +132,7 @@ async function loadCashPosition(
   today: string,
   monthExpenses: MonthExpense[],
 ): Promise<CashPosition> {
-  const [accounts, income, deductions, revenueRows, receipts, overrideCents, recurrences] = await Promise.all([
+  const [accounts, income, deductions, revenueRows, receipts, overrideCents, recurrences, goals] = await Promise.all([
     db
       .select({
         id: banks.id,
@@ -148,6 +149,7 @@ async function loadCashPosition(
     loadRevenueReceipts(db, userId),
     loadIncomeOverride(db, userId, month),
     loadRecurrences(db, userId),
+    goalsCashForMonth(db, userId, month),
   ]);
 
   // Mesma regra de saldo real do plano (5.2) e de cartão de card-db.getCardSummaries
@@ -196,7 +198,8 @@ async function loadCashPosition(
     realBalanceCents,
     pendingInCents: pendingInflows(monthIncome, today),
     pendingOutCents,
-    plannedGoalsCents: 0,
+    plannedGoalsCents: goals.plannedCents,
+    reservedGoalsCents: goals.reservedCents,
   };
 }
 

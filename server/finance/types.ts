@@ -126,8 +126,10 @@ export type CashPosition = {
   pendingInCents: Cents;
   /** Obrigações do mês ainda não pagas: despesas, faturas e recorrências (sem o orçamento variável). */
   pendingOutCents: Cents;
-  /** Aportes de meta planejados para o mês (Fase 7; 0 até lá). */
+  /** Aportes de meta que ainda faltam no mês (meta mensal − aportado). */
   plannedGoalsCents: Cents;
+  /** Dinheiro já guardado em metas ativas/pausadas: está no saldo, mas não é para gastar. */
+  reservedGoalsCents: Cents;
 };
 
 /** Como o limite seguro foi calculado. */
@@ -164,4 +166,71 @@ export type BudgetStatus = {
     source: BudgetSource | null;
     exceeded: boolean;
   }[];
+};
+
+// ─── Metas (Fase 7) ──────────────────────────────────────────────────────────
+
+export type GoalKind = "car" | "travel" | "emergency" | "other";
+export type GoalStatus = "active" | "paused" | "done" | "cancelled";
+
+export type Goal = {
+  id: number;
+  name: string;
+  kind: GoalKind;
+  icon: string | null;
+  targetCents: Cents;
+  /** Já guardado quando a meta foi criada (conta como guardado e reserva saldo). */
+  initialCents: Cents;
+  plannedMonthlyCents: Cents | null;
+  /** Data limite (competência). */
+  targetMonth: Competence | null;
+  bankId: number | null;
+  priority: number;
+  status: GoalStatus;
+};
+
+/** Aporte (> 0) ou resgate (< 0). Transferência, nunca consumo. */
+export type Contribution = {
+  id: number;
+  goalId: number;
+  amountCents: Cents;
+  competence: Competence;
+  date: string;
+  fromBankId: number | null;
+  toBankId: number | null;
+  note: string | null;
+};
+
+export type GoalTarget = { goalId: number; competence: Competence; amountCents: Cents };
+
+/** De onde vem a meta mensal: definida no mês, aporte planejado ou calculada pela data limite. */
+export type MonthTargetSource = "month" | "planned" | "auto";
+
+/** Ritmo usado na projeção: aporte planejado ou média dos últimos 3 meses. */
+export type ProjectionBasis = "planned" | "average" | "none";
+
+export type GoalProgress = {
+  savedCents: Cents;
+  remainingCents: Cents;
+  /** Progresso real (guardado ÷ alvo), 0..100, inteiro. */
+  percent: number;
+  completed: boolean;
+  month: Competence;
+  monthTargetCents: Cents | null;
+  monthTargetSource: MonthTargetSource | null;
+  monthContributedCents: Cents;
+  /** Quanto falta aportar no mês para cumprir a meta mensal. */
+  monthPendingCents: Cents;
+  /** null quando não há data limite ou a meta não está ativa. */
+  onTrack: boolean | null;
+  projection: {
+    basis: ProjectionBasis;
+    paceCents: Cents;
+    /** Competência prevista de conclusão; null sem ritmo. */
+    projectedMonth: Competence | null;
+    /** Conclui até a data limite? null sem data limite. */
+    meetsDeadline: boolean | null;
+    /** Aporte mensal necessário para concluir até a data limite. */
+    requiredMonthlyCents: Cents | null;
+  };
 };

@@ -510,3 +510,81 @@ export const appMigrations = pgTable("app_migrations", {
   name: varchar("name", { length: 100 }).primaryKey(),
   appliedAt: timestamp("appliedAt").defaultNow().notNull(),
 });
+
+// ─── financial_goals / goal_contributions / goal_monthly_targets ──────────────
+
+export const GOAL_KINDS = ["car", "travel", "emergency", "other"] as const;
+export const GOAL_STATUSES = ["active", "paused", "done", "cancelled"] as const;
+
+/**
+ * Meta financeira (docs/PLANO-EVOLUCAO.md, Fase 7). O valor guardado é
+ * initialAmount + Σ goal_contributions.amount. Metas 'active'/'paused'
+ * reservam esse valor do saldo das contas (alocação exclusiva, validada no
+ * servidor); 'done'/'cancelled' não reservam.
+ */
+export const financialGoals = pgTable(
+  "financial_goals",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    name: varchar("name", { length: 120 }).notNull(),
+    /** car | travel | emergency | other */
+    kind: varchar("kind", { length: 20 }).default("other").notNull(),
+    /** Nome do ícone (MaterialIcons) escolhido no app. */
+    icon: varchar("icon", { length: 40 }),
+    targetAmount: numeric("targetAmount", { precision: 12, scale: 2 }).notNull(),
+    /** Valor que já estava guardado quando a meta foi criada. */
+    initialAmount: numeric("initialAmount", { precision: 12, scale: 2 }).default("0").notNull(),
+    /** Aporte mensal planejado (opcional). */
+    plannedMonthly: numeric("plannedMonthly", { precision: 12, scale: 2 }),
+    /** Data limite (competência "YYYY-MM"). */
+    targetMonth: varchar("targetMonth", { length: 7 }),
+    /** Conta onde o dinheiro da meta fica (opcional). */
+    bankId: integer("bankId"),
+    priority: smallint("priority").default(0).notNull(),
+    status: varchar("status", { length: 10 }).default("active").notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+  },
+  (t) => [index("financial_goals_user_idx").on(t.userId)],
+);
+
+export type DbFinancialGoal = typeof financialGoals.$inferSelect;
+
+/** Aporte (> 0) ou resgate (< 0) de uma meta. Não é despesa de consumo. */
+export const goalContributions = pgTable(
+  "goal_contributions",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    goalId: integer("goalId").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    competence: varchar("competence", { length: 7 }).notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    /** Preenchidos só quando o aporte moveu saldo entre contas (origem → destino). */
+    fromBankId: integer("fromBankId"),
+    toBankId: integer("toBankId"),
+    note: varchar("note", { length: 255 }),
+    clientRequestId: varchar("clientRequestId", { length: 64 }).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("goal_contrib_user_req_idx").on(t.userId, t.clientRequestId),
+    index("goal_contrib_goal_idx").on(t.goalId),
+  ],
+);
+
+export type DbGoalContribution = typeof goalContributions.$inferSelect;
+
+/** Meta mensal definida à mão para uma competência (senão vale a automática). */
+export const goalMonthlyTargets = pgTable(
+  "goal_monthly_targets",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    userId: integer("userId").notNull(),
+    goalId: integer("goalId").notNull(),
+    competence: varchar("competence", { length: 7 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+  },
+  (t) => [uniqueIndex("goal_targets_goal_comp_idx").on(t.goalId, t.competence)],
+);

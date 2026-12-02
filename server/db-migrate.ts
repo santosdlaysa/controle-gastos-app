@@ -614,6 +614,62 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
       `;
     });
 
+    // ─── Fase 7: metas financeiras ───────────────────────────────────────────
+    await sql`
+      CREATE TABLE IF NOT EXISTS financial_goals (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        name varchar(120) NOT NULL,
+        "targetAmount" numeric(12,2) NOT NULL,
+        "targetMonth" varchar(7),
+        "bankId" integer,
+        priority smallint NOT NULL DEFAULT 0,
+        status varchar(10) NOT NULL DEFAULT 'active',
+        "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`ALTER TABLE financial_goals ADD COLUMN IF NOT EXISTS kind varchar(20) NOT NULL DEFAULT 'other'`;
+    await sql`ALTER TABLE financial_goals ADD COLUMN IF NOT EXISTS icon varchar(40)`;
+    await sql`ALTER TABLE financial_goals ADD COLUMN IF NOT EXISTS "initialAmount" numeric(12,2) NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE financial_goals ADD COLUMN IF NOT EXISTS "plannedMonthly" numeric(12,2)`;
+    await sql`CREATE INDEX IF NOT EXISTS financial_goals_user_idx ON financial_goals ("userId")`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS goal_contributions (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        "goalId" integer NOT NULL,
+        amount numeric(12,2) NOT NULL,
+        competence varchar(7) NOT NULL,
+        date date NOT NULL,
+        "fromBankId" integer,
+        "toBankId" integer,
+        note varchar(255),
+        "clientRequestId" varchar(64) NOT NULL,
+        "createdAt" timestamp NOT NULL DEFAULT now()
+      )
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS goal_contrib_user_req_idx
+      ON goal_contributions ("userId", "clientRequestId")
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS goal_contrib_goal_idx ON goal_contributions ("goalId")`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS goal_monthly_targets (
+        id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        "userId" integer NOT NULL,
+        "goalId" integer NOT NULL,
+        competence varchar(7) NOT NULL,
+        amount numeric(12,2) NOT NULL
+      )
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS goal_targets_goal_comp_idx
+      ON goal_monthly_targets ("goalId", competence)
+    `;
+
     console.log("[db-migrate] Schema OK");
   } catch (err) {
     console.error("[db-migrate] Falha ao aplicar schema:", err);

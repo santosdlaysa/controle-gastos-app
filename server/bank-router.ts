@@ -7,6 +7,7 @@ import { centsToDecimal, toCents, toDecimal } from "../shared/money";
 import { todayISO } from "../shared/competence";
 import { deleteCardData, refreshCardInvoiceMonths } from "./card-db";
 import { getDb } from "./db";
+import { unlinkGoalBank } from "./goal-db";
 import { refreshInvoiceMonths } from "./expense-rows";
 
 
@@ -134,6 +135,7 @@ export const bankRouter = router({
           .set({ bankId: null })
           .where(and(eq(expenseRecurrences.userId, userId), eq(expenseRecurrences.bankId, input.id)));
         await deleteCardData(tx, userId, input.id);
+        await unlinkGoalBank(tx, userId, input.id);
       });
       return { ok: true };
     }),

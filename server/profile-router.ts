@@ -23,6 +23,9 @@ import {
   creditCardInvoices,
   creditCardPayments,
   cardCredits,
+  financialGoals,
+  goalContributions,
+  goalMonthlyTargets,
 } from "../drizzle/schema";
 import { COOKIE_NAME } from "../shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
@@ -65,6 +68,9 @@ export const profileRouter = router({
         await tx.delete(creditCardPayments).where(eq(creditCardPayments.userId, userId));
         await tx.delete(creditCardInvoices).where(eq(creditCardInvoices.userId, userId));
         await tx.delete(cardCredits).where(eq(cardCredits.userId, userId));
+        await tx.delete(goalContributions).where(eq(goalContributions.userId, userId));
+        await tx.delete(goalMonthlyTargets).where(eq(goalMonthlyTargets.userId, userId));
+        await tx.delete(financialGoals).where(eq(financialGoals.userId, userId));
         await tx.delete(banks).where(eq(banks.userId, userId));
         await tx.delete(debtors).where(eq(debtors.userId, userId));
         await tx.delete(userCategories).where(eq(userCategories.userId, userId));
