@@ -14,6 +14,8 @@ import {
   DarkTheme,
 } from "expo-router/react-navigation";
 import { StatusBar } from "expo-status-bar";
+import Constants from "expo-constants";
+import type { ErrorBoundaryProps } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
@@ -62,6 +64,37 @@ const DEFAULT_WEB_FRAME: Rect = {
 export const unstable_settings = {
   anchor: "(tabs)",
 };
+
+/** Chave do cache persistido (padrão do React Query). */
+const QUERY_CACHE_KEY = "REACT_QUERY_OFFLINE_CACHE";
+
+/** Muda a cada versão do app: o cache persistido da versão anterior é descartado ao abrir. */
+const CACHE_BUSTER = `v${Constants.expoConfig?.version ?? "0"}`;
+
+/**
+ * Erro de renderização não tratado: em produção, sem isto, o app fecha.
+ * Mostra uma tela com "Tentar de novo" e limpa o cache local das consultas.
+ */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  const onRetry = async () => {
+    try {
+      await AsyncStorage.removeItem(QUERY_CACHE_KEY);
+    } catch {}
+    retry();
+  };
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12, backgroundColor: "#fff" }}>
+      <Text style={{ fontSize: 18, fontWeight: "700", color: "#111", textAlign: "center" }}>Algo deu errado nesta tela</Text>
+      <Text style={{ fontSize: 13, color: "#666", textAlign: "center" }}>{error?.message ?? "Erro inesperado"}</Text>
+      <Text
+        onPress={onRetry}
+        style={{ marginTop: 8, color: "#fff", backgroundColor: "#0a7ea4", paddingHorizontal: 20, paddingVertical: 12, borderRadius: 12, fontWeight: "700", overflow: "hidden" }}
+      >
+        Tentar de novo
+      </Text>
+    </View>
+  );
+}
 
 function MigrationGate({ children }: { children: React.ReactNode }) {
   const { state, isNeeded, isDone, runMigration } = useMigration();
@@ -318,7 +351,7 @@ function RootLayoutInner() {
   // os dados aparecem instantaneamente (do cache) enquanto atualizam em
   // segundo plano — sem tela vazia esperando o backend (que pode estar frio).
   const [persister] = useState(() =>
-      createAsyncStoragePersister({ storage: AsyncStorage }),
+      createAsyncStoragePersister({ storage: AsyncStorage, key: QUERY_CACHE_KEY }),
   );
 
   const [trpcClient] = useState(() => createTRPCClient());
@@ -345,7 +378,8 @@ function RootLayoutInner() {
         <trpc.Provider client={trpcClient} queryClient={queryClient}>
           <PersistQueryClientProvider
             client={queryClient}
-            persistOptions={{ persister, maxAge: 24 * 60 * 60 * 1000 }}
+            // buster: cache salvo por outra versão do app é descartado (formato das respostas pode ter mudado)
+            persistOptions={{ persister, maxAge: 24 * 60 * 60 * 1000, buster: CACHE_BUSTER }}
           >
             <AuthProvider>
               <NavLayout />
