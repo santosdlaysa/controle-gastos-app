@@ -106,7 +106,8 @@ export default function BankDetailScreen() {
   const bankId = parseInt(id ?? '0', 10);
 
   const [currentMonth, setCurrentMonth] = useState(getCurrentMonth());
-  const [paymentTypeFilter, setPaymentTypeFilter] = useState<'debit' | 'credit'>('debit');
+  /** Aba escolhida pelo usuário; null = padrão pelo tipo da conta */
+  const [paymentTypeChoice, setPaymentTypeFilter] = useState<'debit' | 'credit' | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | 'all'>('all');
   const [showOnlyUnpaid, setShowOnlyUnpaid] = useState(false);
   const [showOnlyInstallments, setShowOnlyInstallments] = useState(false);
@@ -125,6 +126,8 @@ export default function BankDetailScreen() {
   const { data: allBanks } = trpc.bank.getAll.useQuery();
   const bankUtils = trpc.useUtils();
   const updateBankLimits = trpc.bank.updateLimits.useMutation();
+  // Cartão de crédito abre direto na fatura (aba Crédito); conta comum, no débito
+  const paymentTypeFilter: 'debit' | 'credit' = paymentTypeChoice ?? (bank?.isCredit ? 'credit' : 'debit');
   const isCreditView = paymentTypeFilter === 'credit';
   // No crédito, o mês navegado é a competência da fatura (mês do vencimento)
   const card = useCardInvoice(bankId, currentMonth, isCreditView);
