@@ -39,7 +39,8 @@ export async function getDb() {
         // timeout the query rejects quickly and the route returns a clean 500.
         connect_timeout: 10, // seconds to establish a connection
         idle_timeout: 20, // close idle conns (free-tier friendly)
-        max: 5,
+        // A Home abre ~20 requisições ao mesmo tempo; com 5 conexões elas faziam fila
+        max: 15,
       });
       _client = client;
       _db = drizzle(client);

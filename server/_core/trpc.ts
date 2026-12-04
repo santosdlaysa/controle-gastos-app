@@ -2,6 +2,7 @@ import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from "../../shared/const.js";
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
+import { invalidateUserData } from "./user-data-cache";
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
@@ -17,12 +18,15 @@ const requireUser = t.middleware(async (opts) => {
     throw new TRPCError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
   }
 
-  return next({
+  const result = await next({
     ctx: {
       ...ctx,
       user: ctx.user,
     },
   });
+  // Gravou algo: os caches de leitura do usuário deixam de valer (inclusive se falhou no meio)
+  if (opts.type === "mutation") invalidateUserData(ctx.user.id, ctx.user.openId);
+  return result;
 });
 
 export const protectedProcedure = t.procedure.use(requireUser);

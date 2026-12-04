@@ -35,6 +35,7 @@ import {
 import { monthSummary, summaryMonthsNeeded, type MonthSummary } from "./finance/summary";
 import type { Alert, BudgetStatus, Cents, FinanceSnapshot, ProjectionMonth, SnapshotBank, SnapshotInvoice } from "./finance/types";
 import { loadContributions, loadGoals, loadTargets } from "./goal-db";
+import { onceMaterialized, sharedRead } from "./_core/user-data-cache";
 
 /**
  * Serviço central de planejamento (docs/PLANO-EVOLUCAO.md, Fase 5).
@@ -52,7 +53,19 @@ export const ALERTS_HORIZON_MONTHS = 12;
  * depois) até a última competência (no mínimo o mês seguinte, o último que
  * pode ter recorrências lançadas).
  */
-export async function loadSnapshot(db: Db, userId: number, today: string, count: number): Promise<FinanceSnapshot> {
+/**
+ * Snapshot compartilhado: resumo, projeção, orçamento e alertas da Home pedem
+ * o mesmo quadro ao mesmo tempo. Carrega pelo menos ALERTS_HORIZON_MONTHS meses
+ * (cobre os pedidos menores; projectMonths aceita snapshot maior que o pedido)
+ * e reaproveita por alguns segundos — qualquer gravação do usuário descarta.
+ * Somente leitura: quem altera o snapshot (cenários) recebe uma cópia via applyScenario.
+ */
+export function loadSnapshot(db: Db, userId: number, today: string, count: number): Promise<FinanceSnapshot> {
+  const n = Math.max(1, count, ALERTS_HORIZON_MONTHS);
+  return sharedRead(userId, `snapshot|${today}|${n}`, () => loadSnapshotFromDb(db, userId, today, n));
+}
+
+export async function loadSnapshotFromDb(db: Db, userId: number, today: string, count: number): Promise<FinanceSnapshot> {
   const current = today.slice(0, 7);
   const n = Math.max(1, count);
   const months = monthRange(current, n);
@@ -293,8 +306,10 @@ export async function getBudgetStatus(db: Db, userId: number, month: Competence,
  * para os totais baterem com as listas.
  */
 export async function getMonthSummary(db: Db, userId: number, today: string, month: Competence): Promise<MonthSummary> {
-  await ensureMonthMaterialized(db, userId, month, today);
-  await ensureMonthMaterialized(db, userId, addMonths(month, 1), today);
+  // Lançar recorrências é idempotente; feito uma vez por mês e dia, as aberturas seguintes pulam essa etapa
+  await onceMaterialized(userId, today, month, () => ensureMonthMaterialized(db, userId, month, today));
+  const next = addMonths(month, 1);
+  await onceMaterialized(userId, today, next, () => ensureMonthMaterialized(db, userId, next, today));
   return readMonthSummary(db, userId, today, month);
 }
 

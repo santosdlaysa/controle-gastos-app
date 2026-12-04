@@ -7,6 +7,7 @@ import { SignJWT, jwtVerify } from "jose";
 import type { User } from "../../drizzle/schema";
 import * as db from "../db";
 import { ENV } from "./env";
+import { getCachedSessionUser, setCachedSessionUser } from "./user-data-cache";
 import type {
   ExchangeTokenRequest,
   ExchangeTokenResponse,
@@ -242,7 +243,8 @@ class SDKServer {
 
     const sessionUserId = session.openId;
     const signedInAt = new Date();
-    let user = await db.getUserByOpenId(sessionUserId);
+    let user = getCachedSessionUser<NonNullable<Awaited<ReturnType<typeof db.getUserByOpenId>>>>(sessionUserId)
+      ?? (await db.getUserByOpenId(sessionUserId));
 
     // If user not in DB, sync from OAuth server automatically
     if (!user) {
@@ -271,9 +273,12 @@ class SDKServer {
         openId: user.openId,
         lastSignedIn: signedInAt,
       });
+      user = { ...user, lastSignedIn: signedInAt };
     }
 
-    return db.ensureOwnerRole(user);
+    const resolved = await db.ensureOwnerRole(user);
+    setCachedSessionUser(sessionUserId, resolved);
+    return resolved;
   }
 }
 

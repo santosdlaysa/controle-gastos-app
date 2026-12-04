@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { onceMaterialized } from "./_core/user-data-cache";
 import { and, count, eq, gte, inArray, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
 import {
   banks,
@@ -58,7 +59,7 @@ export async function getExpensesByMonth(userId: number, month: string, today: s
   const db = await getDb();
   if (!db) return [];
   try {
-    await ensureMonthMaterialized(db, userId, month, today);
+    await onceMaterialized(userId, today, month, () => ensureMonthMaterialized(db, userId, month, today));
     const rows = await db
       .select(expenseListColumns)
       .from(expenses)
@@ -117,7 +118,7 @@ export async function getExpensesByBank(
   // Recorrências do mês atual e do seguinte aparecem também na tela do banco
   const today = todayISO();
   for (const month of [today.slice(0, 7), addMonths(today.slice(0, 7), 1)]) {
-    await ensureMonthMaterialized(db, userId, month, today);
+    await onceMaterialized(userId, today, month, () => ensureMonthMaterialized(db, userId, month, today));
   }
   const conditions = [eq(expenses.userId, userId), byBank];
   if (paymentType) conditions.push(eq(expenses.paymentType, paymentType));
