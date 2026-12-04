@@ -183,8 +183,8 @@ function BudgetSummary({ status }: { status: BudgetStatus }) {
       </View>
       {status.totalBudgetCents != null && status.totalRemainingCents != null && (
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-          <Text style={{ fontSize: 12, color: colors.muted }}>Limite total ({sourceLabel(status.totalSource)})</Text>
-          <Text style={{ fontSize: 12, color: status.totalRemainingCents < 0 ? '#EF4444' : colors.foreground }}>
+          <Text style={{ fontSize: 12, color: colors.muted, flexShrink: 1, marginRight: 8 }}>Limite total ({sourceLabel(status.totalSource)})</Text>
+          <Text style={{ fontSize: 12, color: status.totalRemainingCents < 0 ? '#EF4444' : colors.foreground, textAlign: 'right' }}>
             {brl(status.totalSpentCents)} / {brl(status.totalBudgetCents)}
           </Text>
         </View>
@@ -316,8 +316,8 @@ export default function CategoriesScreen() {
                     {/* Info */}
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground }}>{label}</Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground, flexShrink: 1, marginRight: 8 }} numberOfLines={1}>{label}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                           <Text style={{ fontSize: 15, fontWeight: '700', color: spent === 0 ? colors.muted : colors.foreground }}>
                             {spent > 0 ? `R$ ${fmt(spent)}` : '—'}
                           </Text>
@@ -326,7 +326,7 @@ export default function CategoriesScreen() {
                           </Pressable>
                         </View>
                       </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 8, marginTop: 2 }}>
                         <Text style={{ fontSize: 11, color: colors.muted }}>
                           {spent > 0 ? `${pctOfTotal.toFixed(1)}% do total` : 'Sem gastos'}
                         </Text>

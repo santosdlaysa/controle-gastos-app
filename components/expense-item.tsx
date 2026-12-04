@@ -91,7 +91,7 @@ export function ExpenseItem({
           >
             {expense.name}
           </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, rowGap: 2, marginTop: 3 }}>
             <Text className="text-muted" style={{ fontSize: 11 }}>
               {categoryLabel}
             </Text>

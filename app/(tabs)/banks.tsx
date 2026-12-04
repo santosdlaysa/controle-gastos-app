@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   View, Text, FlatList, Pressable, ActivityIndicator,
-  Modal, TextInput,
+  Modal, TextInput, KeyboardAvoidingView, Platform, ScrollView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -170,11 +170,13 @@ export default function BanksScreen() {
 
       {/* Create bank modal */}
       <Modal visible={modalVisible} transparent animationType="fade" onRequestClose={() => setModalVisible(false)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <Pressable
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 24 }}
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 24, paddingTop: 60 }}
           onPress={() => setModalVisible(false)}
         >
-          <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderRadius: 20, padding: 24, gap: 16 }}>
+          <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderRadius: 20, maxHeight: '100%' }}>
+           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 24, gap: 16 }}>
             <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>Novo banco / cartão</Text>
 
             <TextInput
@@ -279,8 +281,10 @@ export default function BanksScreen() {
                 }
               </Pressable>
             </View>
+           </ScrollView>
           </Pressable>
         </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
       <Toast {...toast} />
     </ScreenContainer>

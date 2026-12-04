@@ -14,6 +14,7 @@ import {
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
 import { useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/use-colors';
 import { trpc } from '@/lib/trpc';
 import { setAppMode } from '@/lib/mode';
@@ -216,6 +217,7 @@ const addMonths = (monthStr: string, months: number) => {
 type ActiveTab = 'todos' | 'ganhos' | 'gastos';
 
 export default function UberEarningsScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const colors = useColors();
   const [currentMonth, setCurrentMonth] = useState(getCurrentMonth());
@@ -611,7 +613,7 @@ export default function UberEarningsScreen() {
           <View
             style={{
               position: 'absolute',
-              top: 90,
+              top: insets.top + 56,
               left: 16,
               backgroundColor: colors.background,
               borderRadius: 16,

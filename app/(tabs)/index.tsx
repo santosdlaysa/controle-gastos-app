@@ -1183,7 +1183,7 @@ export default function HomeScreen() {
             }}
           >
             {/* Drawer header com perfil */}
-            <View style={{ backgroundColor: '#0c3a5e', paddingTop: 56, paddingBottom: 24, paddingHorizontal: 24, gap: 16 }}>
+            <View style={{ backgroundColor: '#0c3a5e', paddingTop: 24, paddingBottom: 24, paddingHorizontal: 24, gap: 16 }}>
               <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center', borderWidth: 2.5, borderColor: 'rgba(255,255,255,0.3)' }}>
                 <Text style={{ fontSize: 26, fontWeight: '800', color: '#fff' }}>
                   {user?.name ? user.name.trim()[0].toUpperCase() : '?'}
@@ -1436,7 +1436,7 @@ export default function HomeScreen() {
           <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderRadius: 20, padding: 24, gap: 14 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               {bankBalanceTarget && <BankLogo name={bankBalanceTarget.name} size={32} />}
-              <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>{bankBalanceTarget?.name}</Text>
+              <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text, flexShrink: 1 }} numberOfLines={1}>{bankBalanceTarget?.name}</Text>
             </View>
 
             {/* Saldo da conta */}
@@ -1478,8 +1478,8 @@ export default function HomeScreen() {
               const received = parseBRL(bankReceivedInput) ?? 0;
               const total = fromCents(toCents(base) + toCents(received));
               return received > 0 ? (
-                <View style={{ backgroundColor: colors.tint + '15', borderRadius: 12, padding: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 13, color: colors.muted }}>R$ {fmt(base)} + R$ {fmt(received)}</Text>
+                <View style={{ backgroundColor: colors.tint + '15', borderRadius: 12, padding: 12, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 13, color: colors.muted, flexShrink: 1, marginRight: 8 }}>R$ {fmt(base)} + R$ {fmt(received)}</Text>
                   <Text style={{ fontSize: 15, fontWeight: '700', color: colors.tint }}>= R$ {fmt(total)}</Text>
                 </View>
               ) : null;

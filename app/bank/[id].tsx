@@ -5,6 +5,7 @@ import {
   KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Image } from 'expo-image';
 import { ScreenContainer } from '@/components/screen-container';
@@ -100,6 +101,7 @@ function BankLogo({ name, size = 36 }: { name: string; size?: number }) {
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 export default function BankDetailScreen() {
+  const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const colors = useColors();
@@ -408,7 +410,7 @@ export default function BankDetailScreen() {
         <Pressable style={{ position: 'absolute', top: -200, left: 0, right: 0, bottom: -100, backgroundColor: 'rgba(0,0,0,0.45)' }} onPress={() => setFabMenuVisible(false)} />
       )}
       {fabMenuVisible && (
-        <View style={{ position: 'absolute', bottom: 84, right: 20, gap: 10, alignItems: 'flex-end' }}>
+        <View style={{ position: 'absolute', bottom: insets.bottom + 68, right: 20, gap: 10, alignItems: 'flex-end' }}>
           {/* Opção: Atualizar saldo/limite */}
           <Pressable
             onPress={() => {
@@ -455,7 +457,7 @@ export default function BankDetailScreen() {
       <TouchableOpacity
         onPress={() => setFabMenuVisible(v => !v)}
         activeOpacity={0.8}
-        style={{ position: 'absolute', bottom: 32, right: 20, width: 56, height: 56, borderRadius: 28, backgroundColor: '#0a7ea4', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 8, elevation: 8 }}
+        style={{ position: 'absolute', bottom: insets.bottom + 16, right: 20, width: 56, height: 56, borderRadius: 28, backgroundColor: '#0a7ea4', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 8, elevation: 8 }}
       >
         <MaterialIcons name={fabMenuVisible ? 'close' : 'add'} size={26} color="#fff" />
       </TouchableOpacity>
@@ -467,7 +469,7 @@ export default function BankDetailScreen() {
           <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderRadius: 20, padding: 24, gap: 14 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               {bank && <BankLogo name={bank.name} size={28} />}
-              <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>
+              <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text, flexShrink: 1 }} numberOfLines={2}>
                 {paymentTypeFilter === 'debit' ? 'Saldo da conta' : 'Cartão'} — {bank?.name}
               </Text>
             </View>
@@ -534,8 +536,8 @@ export default function BankDetailScreen() {
               const received = parseBRL(bankReceivedInput) ?? 0;
               const total = fromCents(toCents(base) + toCents(received));
               return received > 0 ? (
-                <View style={{ backgroundColor: colors.tint + '15', borderRadius: 12, padding: 12, flexDirection: 'row', justifyContent: 'space-between' }}>
-                  <Text style={{ fontSize: 13, color: colors.muted }}>R$ {fmt(base)} + R$ {fmt(received)}</Text>
+                <View style={{ backgroundColor: colors.tint + '15', borderRadius: 12, padding: 12, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 13, color: colors.muted, flexShrink: 1, marginRight: 8 }}>R$ {fmt(base)} + R$ {fmt(received)}</Text>
                   <Text style={{ fontSize: 15, fontWeight: '700', color: colors.tint }}>= R$ {fmt(total)}</Text>
                 </View>
               ) : null;

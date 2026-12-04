@@ -106,7 +106,7 @@ function MonthCard({ m, isCurrent, expanded, onToggle }: { m: ProjectionMonth; i
             </View>
           )}
           <View style={{ flex: 1 }} />
-          <Text style={{ fontSize: 16, fontWeight: '800', color: m.negative ? colors.error : colors.foreground }}>{brl(m.closingCents)}</Text>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: m.negative ? colors.error : colors.foreground, flexShrink: 1 }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{brl(m.closingCents)}</Text>
           <MaterialIcons name={expanded ? 'expand-less' : 'expand-more'} size={20} color={colors.muted} />
         </View>
         <View style={{ flexDirection: 'row', gap: 14, marginTop: 6, flexWrap: 'wrap' }}>

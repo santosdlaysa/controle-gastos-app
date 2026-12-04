@@ -194,12 +194,12 @@ function PersonalHistory() {
           <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingBottom: 28, gap: 10 }}>
             <View style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 18, padding: 14, borderWidth: 1, borderColor: 'rgba(147,197,253,0.25)' }}>
               <Text style={{ color: '#93C5FD', fontSize: 11, fontWeight: '600', letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 8 }}>Renda Mensal</Text>
-              <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalIncome)}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalIncome)}</Text>
               <Text style={{ color: 'rgba(255,255,255,0.35)', fontSize: 10, marginTop: 3 }}>valor fixo por mês</Text>
             </View>
             <View style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 18, padding: 14, borderWidth: 1, borderColor: 'rgba(252,165,165,0.25)' }}>
               <Text style={{ color: '#FCA5A5', fontSize: 11, fontWeight: '600', letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 8 }}>Total Despesas</Text>
-              <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalExpensesYear)}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalExpensesYear)}</Text>
               <Text style={{ color: 'rgba(255,255,255,0.35)', fontSize: 10, marginTop: 3 }}>{summaries.length} meses rastreados</Text>
             </View>
           </View>
@@ -266,15 +266,15 @@ function PersonalHistory() {
                       <View style={{ flexDirection: 'row', gap: 8 }}>
                         <View style={{ flex: 1, backgroundColor: '#0a7ea410', borderRadius: 12, padding: 10 }}>
                           <Text style={{ fontSize: 9, color: colors.muted, marginBottom: 3, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>Renda</Text>
-                          <Text style={{ fontSize: 15, fontWeight: '700', color: '#0a7ea4' }}>R$ {fmt(m.totalIncome)}</Text>
+                          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 15, fontWeight: '700', color: '#0a7ea4' }}>R$ {fmt(m.totalIncome)}</Text>
                         </View>
                         <View style={{ flex: 1, backgroundColor: colors.error + '12', borderRadius: 12, padding: 10 }}>
                           <Text style={{ fontSize: 9, color: colors.muted, marginBottom: 3, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>Despesas</Text>
-                          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.error }}>R$ {fmt(m.totalExpenses)}</Text>
+                          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 15, fontWeight: '700', color: colors.error }}>R$ {fmt(m.totalExpenses)}</Text>
                         </View>
                         <View style={{ flex: 1, backgroundColor: m.balance >= 0 ? '#0a7ea410' : colors.error + '12', borderRadius: 12, padding: 10 }}>
                           <Text style={{ fontSize: 9, color: colors.muted, marginBottom: 3, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>Saldo</Text>
-                          <Text style={{ fontSize: 15, fontWeight: '700', color: m.balance >= 0 ? '#0a7ea4' : colors.error }}>
+                          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 15, fontWeight: '700', color: m.balance >= 0 ? '#0a7ea4' : colors.error }}>
                             R$ {fmt(m.balance)}
                           </Text>
                         </View>
@@ -357,7 +357,7 @@ function UberHistory() {
             {isLoading ? (
               <ActivityIndicator color="#93C5FD" size="large" style={{ marginVertical: 8 }} />
             ) : (
-              <Text style={{ color: totalLucro >= 0 ? '#93C5FD' : '#FCA5A5', fontSize: 46, fontWeight: '800', letterSpacing: -2, lineHeight: 54 }}>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: totalLucro >= 0 ? '#93C5FD' : '#FCA5A5', fontSize: 46, fontWeight: '800', letterSpacing: -2, lineHeight: 54, textAlign: 'center', alignSelf: 'stretch' }}>
                 R$ {fmt(totalLucro)}
               </Text>
             )}
@@ -373,12 +373,12 @@ function UberHistory() {
           <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingBottom: 28, gap: 10 }}>
             <View style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 18, padding: 14, borderWidth: 1, borderColor: 'rgba(147,197,253,0.25)' }}>
               <Text style={{ color: '#93C5FD', fontSize: 11, fontWeight: '600', letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 8 }}>Total Ganhos</Text>
-              <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalGanhos)}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalGanhos)}</Text>
               <Text style={{ color: 'rgba(255,255,255,0.35)', fontSize: 10, marginTop: 3 }}>acumulado no ano</Text>
             </View>
             <View style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 18, padding: 14, borderWidth: 1, borderColor: 'rgba(252,165,165,0.25)' }}>
               <Text style={{ color: '#FCA5A5', fontSize: 11, fontWeight: '600', letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 8 }}>Total Gastos</Text>
-              <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalGastos)}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: '#fff', fontSize: 20, fontWeight: '700', letterSpacing: -0.5 }}>R$ {fmt(totalGastos)}</Text>
               <Text style={{ color: 'rgba(255,255,255,0.35)', fontSize: 10, marginTop: 3 }}>acumulado no ano</Text>
             </View>
           </View>
@@ -441,15 +441,15 @@ function UberHistory() {
                     <View style={{ flexDirection: 'row', gap: 8 }}>
                       <View style={{ flex: 1, backgroundColor: '#0a7ea410', borderRadius: 12, padding: 10 }}>
                         <Text style={{ fontSize: 9, color: colors.muted, marginBottom: 3, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>Ganhos</Text>
-                        <Text style={{ fontSize: 15, fontWeight: '700', color: '#0a7ea4' }}>R$ {fmt(m.ganhos)}</Text>
+                        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 15, fontWeight: '700', color: '#0a7ea4' }}>R$ {fmt(m.ganhos)}</Text>
                       </View>
                       <View style={{ flex: 1, backgroundColor: colors.error + '12', borderRadius: 12, padding: 10 }}>
                         <Text style={{ fontSize: 9, color: colors.muted, marginBottom: 3, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>Gastos</Text>
-                        <Text style={{ fontSize: 15, fontWeight: '700', color: colors.error }}>R$ {fmt(m.gastos)}</Text>
+                        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 15, fontWeight: '700', color: colors.error }}>R$ {fmt(m.gastos)}</Text>
                       </View>
                       <View style={{ flex: 1, backgroundColor: m.lucro >= 0 ? '#0a7ea410' : colors.error + '12', borderRadius: 12, padding: 10 }}>
                         <Text style={{ fontSize: 9, color: colors.muted, marginBottom: 3, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 }}>Lucro</Text>
-                        <Text style={{ fontSize: 15, fontWeight: '700', color: m.lucro >= 0 ? '#0a7ea4' : colors.error }}>
+                        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 15, fontWeight: '700', color: m.lucro >= 0 ? '#0a7ea4' : colors.error }}>
                           R$ {fmt(m.lucro)}
                         </Text>
                       </View>

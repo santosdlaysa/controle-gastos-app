@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenContainer } from '@/components/screen-container';
 import { Toast, useToast } from '@/components/toast';
 import { Card, SectionLabel } from '@/components/ui/section';
@@ -198,10 +199,12 @@ function SwitchRow({ label, hint, value, onValueChange }: { label: string; hint?
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const colors = useColors();
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
-        <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 16 }} onPress={onClose}>
+        {/* Overlay com área segura: com teclado aberto a janela não sobe para trás do notch */}
+        <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 16, paddingTop: insets.top + 12, paddingBottom: Math.max(insets.bottom, 16) }} onPress={onClose}>
           <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderRadius: 20, maxHeight: '90%', width: '100%', maxWidth: 520, alignSelf: 'center' }}>
             <ScrollView contentContainerStyle={{ padding: 20, gap: 14 }} keyboardShouldPersistTaps="handled">
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>

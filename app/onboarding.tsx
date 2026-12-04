@@ -1,3 +1,4 @@
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useState, useRef } from 'react';
 import {
   View,
@@ -55,6 +56,7 @@ const STEPS = [
 ];
 
 export default function OnboardingScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const colors = useColors();
   const utils = trpc.useUtils();
@@ -150,7 +152,7 @@ export default function OnboardingScreen() {
 
   return (
     <ScreenContainer edges={['top', 'bottom', 'left', 'right']}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }} keyboardVerticalOffset={insets.top}>
         {/* Decorative circles */}
         <View pointerEvents="none" style={{ position: 'absolute', top: -80, right: -100, opacity: 0.06 }}>
           <Svg width={360} height={360} viewBox="0 0 360 360">

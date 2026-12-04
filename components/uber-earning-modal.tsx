@@ -7,7 +7,10 @@ import {
   TextInput,
   Pressable,
   ScrollView,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   UberEntry,
   UberEntryType,
@@ -107,6 +110,7 @@ export function UberEarningModal({
   };
 
   const isEditing = !!earning;
+  const insets = useSafeAreaInsets();
 
   return (
     <Modal
@@ -115,9 +119,18 @@ export function UberEarningModal({
       transparent={true}
       onRequestClose={onClose}
     >
-      <View className="flex-1 bg-black/50 justify-end">
-        <View className="bg-background rounded-t-3xl p-6 pb-8">
-          <ScrollView showsVerticalScrollIndicator={false}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        className="flex-1 bg-black/50 justify-end"
+        style={{ paddingTop: insets.top + 12 }}
+      >
+        {/* Folha limitada à área segura: rola em vez de passar do topo; teclado não cobre o valor */}
+        <View className="bg-background rounded-t-3xl" style={{ maxHeight: '100%' }}>
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ padding: 24, paddingBottom: Math.max(insets.bottom, 16) + 16 }}
+          >
             {/* Header */}
             <View className="flex-row justify-between items-center mb-6">
               <Text className="text-2xl font-bold text-foreground">
@@ -301,7 +314,7 @@ export function UberEarningModal({
             </View>
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

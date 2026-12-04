@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { BannerAd, BannerAdSize, TestIds } from 'react-native-google-mobile-ads';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColors } from '@/hooks/use-colors';
@@ -46,11 +46,12 @@ export function AdBanner() {
         onRequestClose={() => setPremiumModalVisible(false)}
       >
         <Pressable
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 24 }}
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 24, paddingVertical: 60 }}
           onPress={() => setPremiumModalVisible(false)}
         >
-          <Pressable onPress={() => {}}>
-            <View style={{ backgroundColor: colors.background, borderRadius: 24, overflow: 'hidden' }}>
+          <Pressable onPress={() => {}} style={{ maxHeight: '100%' }}>
+            {/* Rola em telas pequenas em vez de passar das bordas */}
+            <ScrollView bounces={false} showsVerticalScrollIndicator={false} style={{ backgroundColor: colors.background, borderRadius: 24, overflow: 'hidden' }}>
               {/* Header gradiente */}
               <View style={{ backgroundColor: '#0c3a5e', padding: 28, alignItems: 'center', gap: 12 }}>
                 <View style={{
@@ -192,7 +193,7 @@ export function AdBanner() {
                   </Text>
                 </Pressable>
               </View>
-            </View>
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>

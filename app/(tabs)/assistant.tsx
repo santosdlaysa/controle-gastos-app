@@ -1,3 +1,4 @@
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -147,6 +148,7 @@ function Bubble({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: () 
 }
 
 export default function AssistantScreen() {
+  const insets = useSafeAreaInsets();
   const colors = useColors();
   const { status, chat } = useAssistant();
   // Despesa sugerida: mesmo caminho do formulário (expense.create), que recarrega o que ela muda
@@ -249,7 +251,7 @@ export default function AssistantScreen() {
           </View>
         </View>
       ) : (
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={insets.top}>
           <ScrollView
             ref={scrollRef}
             style={{ flex: 1 }}

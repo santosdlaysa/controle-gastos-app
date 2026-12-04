@@ -1,3 +1,4 @@
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenContainer } from "@/components/screen-container";
 import * as Api from "@/lib/_core/api";
 import { useRouter } from "expo-router";
@@ -17,6 +18,7 @@ import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 type Step = "email" | "code";
 
 export default function ForgotPasswordScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
@@ -61,6 +63,7 @@ export default function ForgotPasswordScreen() {
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={insets.top}
       >
         <View style={{ flex: 1, paddingHorizontal: 28, justifyContent: "center", gap: 32 }}>
 
