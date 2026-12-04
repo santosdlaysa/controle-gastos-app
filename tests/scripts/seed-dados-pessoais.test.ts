@@ -1,221 +1,153 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSeedPlan,
-  CARTAO_BB,
-  installmentValues,
-  normalizeName,
+  findCartao,
+  mesDaParcela,
+  parcelaCents,
   parseSeedArgs,
   PARCELAMENTOS,
-  seedClientId,
   type ExistingData,
-  type SeedAction,
+  type ExistingExpense,
 } from "../../scripts/seed-dados-pessoais-plano";
 
-const empty: ExistingData = {
+const vazio = (over: Partial<ExistingData> = {}): ExistingData => ({
+  user: { id: 1, email: "x@y.com" },
   income: null,
+  deductions: [],
   revenues: [],
-  variableBudgetCents: null,
+  budget: { variableBudgetCents: null, categories: [] },
+  categories: [],
   banks: [],
   recurrences: [],
   expenses: [],
-};
-
-const byName = (actions: SeedAction[], descricao: string) => {
-  const a = actions.find((x) => x.descricao === descricao);
-  if (!a) throw new Error(`sem ação ${descricao}`);
-  return a;
-};
-
-describe("seed de dados pessoais: plano", () => {
-  const { actions, avisos } = buildSeedPlan({ mesInicial: "2026-12", cartaoBB: false }, empty);
-
-  it("monta renda, vale, orçamento variável, cartão, 5 fixas e 6 parcelamentos, tudo a criar", () => {
-    expect(actions.map((a) => a.tipo)).toEqual([
-      "Renda",
-      "Receita",
-      "Orçamento",
-      "Cartão",
-      ...Array(5).fill("Recorrente"),
-      ...Array(6).fill("Parcelado"),
-    ]);
-    expect(actions.every((a) => a.pular === null)).toBe(true);
-  });
-
-  it("salário líquido em centavos, sem mexer no vale do perfil", () => {
-    expect(byName(actions, "Salário líquido").call).toEqual({
-      procedure: "income.updateProfile",
-      input: { salaryMode: "net", netCents: 269573 },
-    });
-  });
-
-  it("vale como receita recorrente estimada e restrita (fora do saldo bancário)", () => {
-    const call = byName(actions, "Vale (benefício)").call;
-    expect(call.procedure).toBe("income.upsertRevenue");
-    expect(call.input).toMatchObject({
-      kind: "recurring",
-      amountCents: 99100,
-      isEstimate: true,
-      isRestricted: true,
-      bankId: null,
-      startMonth: "2026-12",
-      endMonth: null,
-    });
-  });
-
-  it("orçamento só de variáveis: não envia limite total", () => {
-    const call = byName(actions, "Orçamento de gastos variáveis").call;
-    expect(call).toEqual({ procedure: "budget.updateDefaults", input: { variableBudgetCents: 60000 } });
-  });
-
-  it("cartão BB de crédito com limite e sem fechamento/vencimento", () => {
-    expect(byName(actions, CARTAO_BB).call).toEqual({
-      procedure: "bank.create",
-      input: { name: CARTAO_BB, isCredit: true, creditLimit: 2776 },
-    });
-    expect(avisos.some((a) => a.includes("fechamento e vencimento desconhecidos"))).toBe(true);
-  });
-
-  it("fixas recorrentes mensais, natureza fixa, sem término, a partir do mês inicial", () => {
-    const fixas = actions.filter((a) => a.tipo === "Recorrente");
-    expect(fixas.map((a) => [a.descricao, a.call.input])).toEqual(
-      [
-        ["Faculdade", 41730],
-        ["Academia", 12500],
-        ["Vivo", 7000],
-        ["Luz", 20000],
-        ["Outra despesa", 18300],
-      ].map(([name, cents]) => [
-        name,
-        expect.objectContaining({ amountCents: cents, startMonth: "2026-12", endMonth: null, expenseType: "fixed" }),
-      ]),
-    );
-  });
-
-  it("parcelamentos sem conta por padrão, com parcela atual e total corretos", () => {
-    const parc = actions.filter((a) => a.tipo === "Parcelado");
-    for (const a of parc) {
-      expect(a.call.procedure).toBe("expense.create");
-      expect(a.call.input).not.toHaveProperty("bank");
-      expect(a.call.input).not.toHaveProperty("paymentType");
-    }
-    expect(byName(actions, "PS5").call.input).toMatchObject({
-      value: 490,
-      month: "2026-12",
-      installments: { total: 6, current: 3, amountMode: "perInstallment" },
-    });
-    expect(byName(actions, "Amazon").call.input).toMatchObject({
-      value: 160.77,
-      installments: { total: 4, current: 3, amountMode: "perInstallment" },
-    });
-  });
-
-  it("GTA 6: total exato R$ 449,90 dividido com o resto na última parcela", () => {
-    const gta = PARCELAMENTOS.find((p) => p.name === "GTA 6")!;
-    const values = installmentValues(gta);
-    expect(values).toEqual([11247, 11247, 11247, 11249]);
-    expect(values.reduce((s, v) => s + v, 0)).toBe(44990);
-    expect(byName(actions, "GTA 6").call.input).toMatchObject({
-      value: 449.9,
-      installments: { total: 4, current: 1, amountMode: "total" },
-    });
-    expect(avisos.some((a) => a.includes("1ª R$ 112,47") && a.includes("4ª R$ 112,49"))).toBe(true);
-    expect(avisos.some((a) => a.includes("a parcela informada era R$ 112,48"))).toBe(true);
-  });
-
-  it("términos conferem em 2026-12 e numerações inferidas geram aviso", () => {
-    for (const name of ["PS5", "GTA 6", "Guarda-roupa", "Empréstimo", "Faculdade parcelada", "Amazon"]) {
-      expect(avisos.some((a) => a.startsWith(name) && a.includes("confere com o término informado"))).toBe(true);
-    }
-    expect(avisos.filter((a) => a.includes("INFERIDA")).map((a) => a.split(":")[0])).toEqual(["PS5", "Empréstimo"]);
-  });
-
-  it("outro mês inicial: aponta término divergente", () => {
-    const plan = buildSeedPlan({ mesInicial: "2027-01", cartaoBB: false }, null);
-    expect(plan.avisos.some((a) => a.startsWith("PS5 3/6") && a.includes("termina em 2027-04"))).toBe(true);
-    expect(plan.avisos[0]).toContain("duplicados não foram verificados");
-  });
-
-  it("--cartao-bb lança os parcelamentos no crédito do Cartão BB", () => {
-    const plan = buildSeedPlan({ mesInicial: "2026-12", cartaoBB: true }, empty);
-    for (const a of plan.actions.filter((x) => x.tipo === "Parcelado")) {
-      expect(a.call.input).toMatchObject({ bank: CARTAO_BB, paymentType: "credit" });
-    }
-  });
-
-  it("pula o que já existe (mesmo nome, competência e parcela)", () => {
-    const existing: ExistingData = {
-      income: { salaryCents: 269573, valeCents: 0, salaryMode: "net" },
-      revenues: [{ description: "VALE", kind: "recurring", startMonth: "2026-11", endMonth: null }],
-      variableBudgetCents: 60000,
-      banks: [{ id: 1, name: "cartao bb", isCredit: true, creditLimitCents: 277600 }],
-      recurrences: [
-        { name: "Faculdade", startMonth: "2026-10", endMonth: null, active: true },
-        { name: "Luz", startMonth: "2026-01", endMonth: "2026-11", active: true },
-      ],
-      expenses: [
-        { name: "ps5", month: "2026-12", clientId: null, quantity: null, installmentNumber: 3, installmentTotal: 6 },
-        { name: "Amazon", month: "2026-12", clientId: null, quantity: "3 / 4", installmentNumber: null, installmentTotal: null },
-        {
-          name: "Outro nome",
-          month: "2026-12",
-          clientId: seedClientId("GTA 6", "2026-12", 1, 4),
-          quantity: null,
-          installmentNumber: null,
-          installmentTotal: null,
-        },
-        { name: "Guarda-roupa", month: "2026-11", clientId: null, quantity: "3/6", installmentNumber: 3, installmentTotal: 6 },
-      ],
-    };
-    const plan = buildSeedPlan({ mesInicial: "2026-12", cartaoBB: false }, existing);
-    const skipped = plan.actions.filter((a) => a.pular).map((a) => a.descricao);
-    expect(skipped).toEqual([
-      "Salário líquido",
-      "Vale (benefício)",
-      "Orçamento de gastos variáveis",
-      CARTAO_BB,
-      "Faculdade",
-      "PS5",
-      "GTA 6",
-      "Amazon",
-    ]);
-  });
-
-  it("não troca renda em modo bruto e avisa sobre vale duplicado no perfil", () => {
-    const plan = buildSeedPlan(
-      { mesInicial: "2026-12", cartaoBB: false },
-      { ...empty, income: { salaryCents: 100000, valeCents: 50000, salaryMode: "gross" } },
-    );
-    expect(byName(plan.actions, "Salário líquido").pular).toContain("modo bruto");
-    expect(plan.avisos.some((a) => a.includes("contaria duas vezes"))).toBe(true);
-  });
+  goals: [],
+  ...over,
 });
 
-describe("seed de dados pessoais: argumentos", () => {
-  it("padrões vêm do ambiente e o mês inicial é 2026-12", () => {
-    expect(parseSeedArgs([], { EXPO_PUBLIC_API_BASE_URL: "https://api.exemplo/", ORGENYX_TOKEN: "t" })).toEqual({
-      api: "https://api.exemplo",
-      token: "t",
-      mesInicial: "2026-12",
-      execute: false,
-      cartaoBB: false,
-    });
+const despesa = (over: Partial<ExistingExpense>): ExistingExpense => ({
+  id: 1,
+  name: "x",
+  month: "2026-12",
+  valueCents: 100,
+  date: "2026-12-10",
+  clientId: null,
+  quantity: null,
+  installmentNumber: null,
+  installmentTotal: null,
+  bank: null,
+  bankId: null,
+  paymentType: null,
+  paid: false,
+  invoiceMonth: null,
+  ...over,
+});
+
+describe("seed de dados pessoais", () => {
+  it("todas as validações informadas batem em centavos", () => {
+    const plan = buildSeedPlan(vazio());
+    const falhas = plan.validacoes.filter((v) => !v.ok && !v.item.startsWith("Meta do carro"));
+    expect(falhas).toEqual([]);
   });
 
-  it("aceita opções com espaço ou =", () => {
-    const args = parseSeedArgs(
-      ["--api=http://localhost:3000", "--token", "abc", "--mes-inicial", "2027-01", "--execute", "--cartao-bb"],
-      {},
+  it("meta do carro: aportes planejados + 13º não chegam aos R$ 20.000 (avisa a diferença)", () => {
+    const v = buildSeedPlan(vazio()).validacoes.find((x) => x.item.startsWith("Meta do carro"))!;
+    expect(v.calculadoCents).toBe(1_810_000);
+    expect(v.ok).toBe(false);
+  });
+
+  it("GTA 6 soma exatamente R$ 449,90 com a última parcela ajustada", () => {
+    const gta = PARCELAMENTOS.find((p) => p.name === "GTA 6")!;
+    const soma = [1, 2, 3, 4].reduce((s, n) => s + parcelaCents(gta, n), 0);
+    expect(soma).toBe(44_990);
+    expect(mesDaParcela(gta, 4)).toBe("2027-03");
+  });
+
+  it("conta vazia: cria cartão com ciclo, renda bruta com vale zerado e nada marcado como pago", () => {
+    const plan = buildSeedPlan(vazio());
+    const card = plan.actions.find((a) => a.tabela === "banks")!;
+    expect(card.acao).toBe("CRIAR");
+    expect(card.op).toMatchObject({ op: "bank.create", input: { isCredit: true, closingDay: 22, dueDay: 5 } });
+    const renda = plan.actions.find((a) => a.tabela === "incomes")!;
+    expect(renda.op).toMatchObject({ op: "income.updateProfile", input: { salaryMode: "gross", grossSalaryCents: 420_576, valeCents: 0 } });
+    for (const a of plan.actions) {
+      if (a.op.op === "expense.create") expect(a.op.input.paid).toBe(false);
+    }
+    // Benefício restrito e estimado; receitas extras estimadas
+    const revs = plan.actions.filter((a) => a.op.op === "income.upsertRevenue");
+    expect(revs).toHaveLength(3);
+    for (const r of revs) if (r.op.op === "income.upsertRevenue") expect(r.op.input.isEstimate).toBe(true);
+  });
+
+  it("parcela já lançada em dezembro é preservada e só gera as futuras que faltam", () => {
+    const plan = buildSeedPlan(
+      vazio({
+        expenses: [despesa({ id: 7, name: "PS5", valueCents: 49_000, installmentNumber: 3, installmentTotal: 6 })],
+      }),
     );
-    expect(args).toEqual({ api: "http://localhost:3000", token: "abc", mesInicial: "2027-01", execute: true, cartaoBB: true });
+    const ps5 = plan.actions.find((a) => a.descricao === "PS5")!;
+    expect(ps5.op).toEqual({ op: "expense.generateInstallments", id: 7 });
+    expect(ps5.detalhe).toContain("confirma a numeração 3/6");
   });
 
-  it("recusa mês inválido e opção desconhecida", () => {
-    expect(() => parseSeedArgs(["--mes-inicial", "2026-13"], {})).toThrow("inválido");
-    expect(() => parseSeedArgs(["--forcar"], {})).toThrow("desconhecida");
-    expect(() => parseSeedArgs(["--token"], {})).toThrow("Informe um valor");
+  it("recorrência com o mesmo nome é preservada; despesa de dezembro lançada à mão faz a recorrência começar em janeiro", () => {
+    const plan = buildSeedPlan(
+      vazio({
+        recurrences: [{ id: 1, name: "Academia", startMonth: "2026-01", endMonth: null, active: true, amountCents: 12_500 }],
+        expenses: [despesa({ id: 9, name: "Luz", valueCents: 20_000 })],
+      }),
+    );
+    expect(plan.actions.find((a) => a.descricao === "Academia")!.acao).toBe("PRESERVAR");
+    const luz = plan.actions.find((a) => a.descricao === "Energia elétrica")!;
+    expect(luz.op).toMatchObject({ op: "recurrence.create", input: { startMonth: "2027-01" } });
+    expect(plan.naoReconhecidas.map((e) => e.id)).not.toContain(9);
   });
 
-  it("normaliza nomes para comparar duplicados", () => {
-    expect(normalizeName("  Empréstimo   Pessoal ")).toBe("emprestimo pessoal");
+  it("conta fixa já lançada como parcelada (Facul, Pos) não vira recorrência; Luz que termina em dez começa em jan", () => {
+    const plan = buildSeedPlan(
+      vazio({
+        expenses: [
+          despesa({ id: 30, name: "Facul", valueCents: 41_700, installmentNumber: 7, installmentTotal: 48, bank: "Nubank", paymentType: "credit" }),
+          despesa({ id: 31, name: "Facul", month: "2027-01", valueCents: 41_700, installmentNumber: 8, installmentTotal: 48, bank: "Nubank" }),
+          despesa({ id: 32, name: "Pos", valueCents: 18_300, installmentNumber: 15, installmentTotal: 18 }),
+          despesa({ id: 33, name: "Pos", month: "2027-03", valueCents: 18_300, installmentNumber: 18, installmentTotal: 18 }),
+          despesa({ id: 34, name: "Luz", valueCents: 20_000, installmentNumber: 5, installmentTotal: 5, bank: "Nubank" }),
+        ],
+      }),
+    );
+    const facul = plan.actions.find((a) => a.descricao === "Faculdade")!;
+    expect(facul.acao).toBe("PRESERVAR");
+    expect(facul.op.op).toBe("none");
+    expect(plan.actions.find((a) => a.descricao.startsWith("Outra despesa"))!.acao).toBe("PRESERVAR");
+    expect(plan.actions.find((a) => a.descricao === "Energia elétrica")!.op).toMatchObject({ input: { startMonth: "2027-01" } });
+    expect(plan.naoReconhecidas).toEqual([]);
+    expect(plan.avisos.some((a) => a.includes("Faculdade (Nubank)"))).toBe(true);
+  });
+
+  it("compras individuais já na fatura de janeiro do cartão evitam o lançamento de R$ 404", () => {
+    const plan = buildSeedPlan(
+      vazio({
+        banks: [{ id: 3, name: "Banco do Brasil", isCredit: true, creditLimitCents: 277_600, closingDay: 22, dueDay: 5 }],
+        expenses: [
+          despesa({ id: 20, name: "Mercado", valueCents: 20_400, bankId: 3, bank: "Banco do Brasil", paymentType: "credit", invoiceMonth: "2027-01" }),
+          despesa({ id: 21, name: "Farmácia", valueCents: 20_000, bankId: 3, bank: "Banco do Brasil", paymentType: "credit", invoiceMonth: "2027-01" }),
+        ],
+      }),
+    );
+    const compras = plan.actions.find((a) => a.descricao.startsWith("Compras novas"))!;
+    expect(compras.acao).toBe("PRESERVAR");
+    expect(plan.actions.find((a) => a.tabela === "banks")!.acao).toBe("PRESERVAR");
+  });
+
+  it("reconhece o cartão BB por nomes comuns", () => {
+    const b = (name: string, isCredit = true) => ({ id: 1, name, isCredit, creditLimitCents: null, closingDay: null, dueDay: null });
+    expect(findCartao([b("Cartão BB")])?.name).toBe("Cartão BB");
+    expect(findCartao([b("Ourocard")])?.name).toBe("Ourocard");
+    expect(findCartao([b("Nubank")])).toBeNull();
+    expect(findCartao([b("Banco do Brasil", false)])).toBeNull();
+  });
+
+  it("argumentos", () => {
+    expect(parseSeedArgs(["--api", "https://a.com/", "--execute"], {})).toEqual({ api: "https://a.com", token: null, execute: true });
+    expect(() => parseSeedArgs(["--x"], {})).toThrow();
   });
 });
