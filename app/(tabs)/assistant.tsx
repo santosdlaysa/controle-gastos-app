@@ -1,6 +1,7 @@
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { TRPCClientError } from '@trpc/client';
 import { ScreenContainer } from '@/components/screen-container';
@@ -151,6 +152,14 @@ export default function AssistantScreen() {
   const insets = useSafeAreaInsets();
   const colors = useColors();
   const { status, chat } = useAssistant();
+  // Indisponível: confere de novo ao voltar para a aba (a chave pode ter sido configurada no servidor)
+  const statusAvailable = status.data?.available;
+  const refetchStatus = status.refetch;
+  useFocusEffect(
+    useCallback(() => {
+      if (statusAvailable !== true) void refetchStatus();
+    }, [statusAvailable, refetchStatus]),
+  );
   // Despesa sugerida: mesmo caminho do formulário (expense.create), que recarrega o que ela muda
   const { addExpense } = useExpenses(localToday().slice(0, 7));
   const [items, setItems] = useState<ChatItem[]>([]);
@@ -232,7 +241,10 @@ export default function AssistantScreen() {
           <ActivityIndicator color={ACCENT} />
         </View>
       ) : !available ? (
-        <View style={{ padding: 24 }}>
+        <ScrollView
+          contentContainerStyle={{ padding: 24, flexGrow: 1 }}
+          refreshControl={<RefreshControl refreshing={status.isRefetching} onRefresh={() => void status.refetch()} tintColor={ACCENT} />}
+        >
           <View style={{ borderRadius: 14, padding: 16, backgroundColor: ACCENT + '10', borderWidth: 1, borderColor: ACCENT + '30', flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
             <MaterialIcons name="info-outline" size={20} color={ACCENT} style={{ marginTop: 1 }} />
             <View style={{ flex: 1, gap: 6 }}>
@@ -249,7 +261,7 @@ export default function AssistantScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </ScrollView>
       ) : (
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={insets.top}>
           <ScrollView
