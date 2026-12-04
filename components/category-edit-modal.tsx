@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Modal, View, Text, TextInput, Pressable, ScrollView } from 'react-native';
+import { Modal, View, Text, TextInput, Pressable, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColors } from '@/hooks/use-colors';
 import { UserCategory } from '@/types/expense';
@@ -33,6 +34,7 @@ interface Props {
 
 export function CategoryEditModal({ visible, category, onClose, onSave }: Props) {
   const colors = useColors();
+  const insets = useSafeAreaInsets();
   const [label, setLabel] = useState('');
   const [selectedColor, setSelectedColor] = useState(COLORS[0]);
   const [selectedIcon, setSelectedIcon] = useState<string>('category');
@@ -57,16 +59,24 @@ export function CategoryEditModal({ visible, category, onClose, onSave }: Props)
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-        <View style={{ backgroundColor: colors.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 36 }}>
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {/* Header */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
-              <Text style={{ fontSize: 22, fontWeight: '700', color: colors.foreground }}>Editar Categoria</Text>
-              <Pressable onPress={onClose}>
-                <Text style={{ fontSize: 22, color: colors.muted }}>✕</Text>
-              </Pressable>
-            </View>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end', paddingTop: insets.top + 12 }}
+      >
+        {/* Folha limitada à área segura: o conteúdo rola em vez de passar do topo da tela */}
+        <View style={{ backgroundColor: colors.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '100%', width: '100%', maxWidth: 520, alignSelf: 'center' }}>
+          {/* Header fixo */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 20, paddingBottom: 12 }}>
+            <Text style={{ fontSize: 20, fontWeight: '700', color: colors.foreground, flexShrink: 1 }} numberOfLines={1}>Editar Categoria</Text>
+            <Pressable onPress={onClose} hitSlop={12}>
+              <Text style={{ fontSize: 22, color: colors.muted }}>✕</Text>
+            </Pressable>
+          </View>
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: Math.max(insets.bottom, 16) + 8 }}
+          >
 
             {/* Preview */}
             <View style={{ alignItems: 'center', marginBottom: 24 }}>
@@ -78,7 +88,7 @@ export function CategoryEditModal({ visible, category, onClose, onSave }: Props)
               }}>
                 <MaterialIcons name={selectedIcon as any} size={30} color={selectedColor} />
               </View>
-              <Text style={{ marginTop: 8, fontSize: 15, fontWeight: '600', color: selectedColor }}>{label || '—'}</Text>
+              <Text style={{ marginTop: 8, fontSize: 15, fontWeight: '600', color: selectedColor }} numberOfLines={1}>{label || '—'}</Text>
             </View>
 
             {/* Name */}
@@ -96,7 +106,7 @@ export function CategoryEditModal({ visible, category, onClose, onSave }: Props)
 
             {/* Color picker */}
             <Text style={{ fontSize: 13, fontWeight: '600', color: colors.foreground, marginBottom: 10 }}>Cor</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 20 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 20, padding: 4 }}>
               {COLORS.map((c) => (
                 <Pressable key={c} onPress={() => setSelectedColor(c)}>
                   <View style={{
@@ -145,7 +155,7 @@ export function CategoryEditModal({ visible, category, onClose, onSave }: Props)
             </Pressable>
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
