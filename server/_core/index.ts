@@ -7,6 +7,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerLocalAuthRoutes } from "./local-auth";
 import { appRouter } from "../routers";
+import { probeAssistantProvider } from "../assistant-router";
 import { createContext } from "./context";
 import { ensureSchema } from "../db-migrate";
 import { corsMiddleware, parseCorsOrigins, rejectNonJsonTrpcMutations } from "./cors";
@@ -73,6 +74,7 @@ async function startServer() {
   if (process.env.NODE_ENV === "production") {
     server.listen(preferredPort, "0.0.0.0", () => {
       console.log(`[api] server listening on 0.0.0.0:${preferredPort}`);
+      void probeAssistantProvider();
     });
   } else {
     const port = await findAvailablePort(preferredPort);

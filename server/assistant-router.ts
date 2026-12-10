@@ -2,9 +2,11 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { todayISO, zCompetence } from "../shared/competence";
 import { assistantConfig } from "./_core/env";
+import { invokeLLM, LLMHttpError } from "./_core/llm";
 import { consumeRateLimit } from "./_core/rate-limit";
 import { protectedProcedure, router } from "./_core/trpc";
 import { runAssistantChat } from "./assistant/chat";
+import { TOOL_DEFINITIONS } from "./assistant/tools";
 import { getDb } from "./db";
 
 /** Mensagens por conversa (o app manda só as últimas) e tamanho de cada uma. */
@@ -15,6 +17,39 @@ export const CHAT_PER_MINUTE = 6;
 export const CHAT_PER_HOUR = 30;
 
 export const UNAVAILABLE_MESSAGE = "Assistente indisponível no momento: a IA não foi configurada neste servidor.";
+
+function providerErrorDetail(error: unknown): string {
+  if (error instanceof LLMHttpError) {
+    return `HTTP ${error.status} · ${error.providerCode ?? "sem código"}`;
+  }
+  return error instanceof Error ? error.name : "erro";
+}
+
+/** Teste operacional que expira, usando a configuração real e texto sintético. */
+export async function probeAssistantProvider() {
+  const remaining = Date.parse(process.env.ASSISTANT_DIAGNOSTIC_UNTIL ?? "") - Date.now();
+  if (!(remaining > 0 && remaining <= 30 * 60_000)) return;
+
+  const config = assistantConfig();
+  if (!config.configured) {
+    console.warn("[assistant] diagnóstico de produção: sem chave configurada");
+    return;
+  }
+
+  try {
+    await invokeLLM(
+      {
+        messages: [{ role: "user", content: "Teste de disponibilidade. Responda apenas OK." }],
+        tools: TOOL_DEFINITIONS,
+        toolChoice: "auto",
+      },
+      { ...config, timeoutMs: 15_000 },
+    );
+    console.info("[assistant] diagnóstico de produção: provedor respondeu com sucesso");
+  } catch (error) {
+    console.warn(`[assistant] diagnóstico de produção: ${providerErrorDetail(error)}`);
+  }
+}
 
 /**
  * Assistente financeiro (docs/PLANO-EVOLUCAO.md, Fase 9). O modelo consulta
@@ -58,8 +93,7 @@ export const assistantRouter = router({
       try {
         return await runAssistantChat({ db, userId, today: todayISO() }, input.messages, { config, month: input.month });
       } catch (e) {
-        // Só o tipo do erro (o texto do provedor pode citar a conversa)
-        console.error(`[assistant] falha ao consultar o provedor: ${e instanceof Error ? e.name : "erro"}`);
+        console.error(`[assistant] falha ao consultar o provedor: ${providerErrorDetail(e)}`);
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "O assistente não respondeu agora. Tente novamente em instantes." });
       }
     }),

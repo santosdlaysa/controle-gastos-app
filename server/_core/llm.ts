@@ -235,6 +235,25 @@ export type LLMOptions = {
   timeoutMs?: number;
 };
 
+const recognizedProviderCodes = new Set([
+  "credit_balance_exhausted",
+  "insufficient_quota",
+  "invalid_api_key",
+  "model_not_found",
+  "organization_usage_limit_exceeded",
+  "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "rate_limit_exceeded",
+  "unsupported_parameter",
+]);
+
+export class LLMHttpError extends Error {
+  constructor(readonly status: number, readonly providerCode?: string) {
+    super(`LLM invoke failed: HTTP ${status}${providerCode ? ` (${providerCode})` : ""}`);
+    this.name = "LLMHttpError";
+  }
+}
+
 const assertApiKey = (apiKey: string) => {
   if (!apiKey) {
     throw new Error("Chave do LLM não configurada (ASSISTANT_API_KEY ou BUILT_IN_FORGE_API_KEY)");
@@ -341,8 +360,11 @@ export async function invokeLLM(params: InvokeParams, opts: LLMOptions = {}): Pr
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`LLM invoke failed: ${response.status} ${response.statusText} – ${errorText}`);
+    const body = (await response.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+    const code = body?.error?.code;
+    // Provider error text can contain credentials or parts of the conversation.
+    const providerCode = typeof code === "string" && recognizedProviderCodes.has(code) ? code : undefined;
+    throw new LLMHttpError(response.status, providerCode);
   }
 
   return (await response.json()) as InvokeResult;
