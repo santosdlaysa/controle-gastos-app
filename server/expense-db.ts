@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { TRPCError } from "@trpc/server";
 import { onceMaterialized } from "./_core/user-data-cache";
 import { and, count, eq, gte, inArray, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
 import {
@@ -14,6 +15,7 @@ import {
 import { addMonths } from "../shared/expense-utils";
 import { centsToDecimal, fromCents, toCents } from "../shared/money";
 import { todayISO } from "../shared/competence";
+import { purchaseDateOf } from "./finance/card";
 import { adjustDebitBalance, isDebitWithBank } from "./bank-balance";
 import { getDb, type Db, type DbTx } from "./db";
 import {
@@ -154,6 +156,7 @@ type ExpenseInput = Omit<
   | "installmentTotal"
   | "installmentEndMonth"
   | "recurrenceId"
+  | "invoiceMonthOverride"
 >;
 export type { ExpenseUpdate };
 
@@ -275,6 +278,7 @@ export async function createExpense(
   userId: number,
   data: ExpenseInput,
   installments?: CreateInstallments,
+  invoice?: { cardId: number; month: string },
 ): Promise<{ id: number; installmentsCreated: number; duplicate: boolean }> {
   const db = await requireDb();
   return db.transaction(async (tx) => {
@@ -291,7 +295,26 @@ export async function createExpense(
       if (existing) return { id: existing.id, installmentsCreated: 0, duplicate: true };
     }
 
-    const bankId = data.bank ? await upsertBank(tx, userId, data.bank) : null;
+    let bank = data.bank ?? null;
+    let bankId: number | null = null;
+    let paymentType = data.paymentType ?? null;
+    if (invoice) {
+      const purchaseDate = purchaseDateOf(data.date);
+      if (!purchaseDate || invoice.month < purchaseDate.slice(0, 7) || paymentType === "debit") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A fatura precisa ser de crédito e não pode ser anterior à compra." });
+      }
+      const [card] = await tx
+        .select({ id: banks.id, name: banks.name })
+        .from(banks)
+        .where(and(eq(banks.id, invoice.cardId), eq(banks.userId, userId), or(eq(banks.isCredit, true), isNotNull(banks.creditLimit))))
+        .for("share");
+      if (!card) throw new TRPCError({ code: "BAD_REQUEST", message: "O cartão da fatura não está mais cadastrado." });
+      bank = card.name;
+      bankId = card.id;
+      paymentType = "credit";
+    } else if (bank) {
+      bankId = await upsertBank(tx, userId, bank);
+    }
 
     let plan: InstallmentPlan | null = null;
     let groupId: string | null = null;
@@ -306,10 +329,11 @@ export async function createExpense(
     }
 
     const value = amounts && plan ? centsToDecimal(amounts[plan.current - 1]) : data.value;
-    const balanceApplied = isDebitWithBank(data)
-      ? await adjustDebitBalance(tx, userId, data.bank, -toCents(value))
+    const payment = { bank, paymentType };
+    const balanceApplied = isDebitWithBank(payment)
+      ? await adjustDebitBalance(tx, userId, payment.bank, -toCents(value))
       : false;
-    const row = { ...data, value, userId, bankId, balanceApplied };
+    const row = { ...data, ...payment, value, userId, bankId, balanceApplied, invoiceMonthOverride: invoice?.month };
 
     let id: number | undefined;
     if (plan && groupId) {
@@ -340,9 +364,10 @@ export async function createExpense(
           month,
           paid: false,
           source: data.source ?? "manual",
-          bank: data.bank ?? null,
+          bank,
           bankId,
-          paymentType: data.paymentType ?? null,
+          paymentType,
+          invoiceMonthOverride: invoice ? addMonths(invoice.month, n - plan.current) : undefined,
           expenseType: data.expenseType ?? null,
           debtorId: data.debtorId ?? null,
           ...installmentColumns(groupId, plan, n),

@@ -225,6 +225,46 @@ describeDb("assistente financeiro (ferramentas e chat)", () => {
     expect(after).toMatchObject({ count: 1, totalCents: 4_590 });
   });
 
+  it("chat: confirmação lança as parcelas nas faturas escolhidas e mantém a data da compra", async () => {
+    const api = callerFor(await createTestUser());
+    const card = await api.bank.create({ name: "Cartão de teste", isCredit: true, closingDay: 25, dueDay: 28 });
+    const messages = [{ role: "user" as const, content: "Lance a TV que comprei em 10/12/2026 na fatura de janeiro de 2027, em 2x de R$ 232,90." }];
+    invoke
+      .mockResolvedValueOnce(toolCalls({ name: "propose_expense", args: {
+        name: "TV", amount: "232,90", installments: 2, amountMode: "perInstallment", date: "2026-12-10", invoiceMonth: "2027-01",
+      } }))
+      .mockResolvedValueOnce(answer("Confira o rascunho antes de lançar."));
+
+    const before = await countAll();
+    const { suggestedAction } = await api.assistant.chat({ messages, supportsInvoiceDraft: true });
+    const draft = suggestedAction!.draft;
+    expect(draft).toMatchObject({ bank: card.name, paymentType: "credit", month: "2026-12", invoice: { cardId: card.id, month: "2027-01" } });
+    expect(await countAll()).toEqual(before);
+
+    const input = {
+      name: draft.name,
+      category: draft.category,
+      value: draft.valueCents / 100,
+      date: draft.date,
+      month: draft.month,
+      bank: draft.bank!,
+      paymentType: "credit" as const,
+      clientId: `assistant:${draft.invoice!.requestId}`,
+      invoice: { cardId: draft.invoice!.cardId, month: draft.invoice!.month },
+      installments: { ...draft.installments!, current: 1 },
+    };
+    await expect(api.expense.create(input)).resolves.toMatchObject({ installmentsCreated: 1, duplicate: false });
+    await expect(api.expense.create(input)).resolves.toMatchObject({ duplicate: true });
+
+    const december = await api.card.getInvoice({ bankId: card.id, competence: "2026-12" });
+    const january = await api.card.getInvoice({ bankId: card.id, competence: "2027-01" });
+    const february = await api.card.getInvoice({ bankId: card.id, competence: "2027-02" });
+    expect(december.items).toHaveLength(0);
+    expect(january.items).toMatchObject([{ name: "TV", date: "2026-12-10T12:00:00.000Z", value: "232.90", installmentNumber: 1 }]);
+    expect(february.items).toMatchObject([{ name: "TV", value: "232.90", installmentNumber: 2 }]);
+    await expect(callerFor(b).expense.create(input)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
   it("chat: sem chave configurada, erro amigável e o provedor não é chamado", async () => {
     delete process.env.ASSISTANT_API_KEY;
     try {

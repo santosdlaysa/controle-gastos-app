@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { banks, expenses, userCategories } from "../../drizzle/schema";
@@ -35,7 +36,7 @@ import {
  * ao lado (`xBRL`), para o modelo não fazer contas.
  */
 
-export type ToolContext = { db: Db; userId: number; today: string };
+export type ToolContext = { db: Db; userId: number; today: string; supportsInvoiceDraft?: boolean };
 
 /** Erro de uso (argumento inválido, conta inexistente...): a mensagem volta para o modelo. */
 export class ToolError extends Error {}
@@ -193,6 +194,7 @@ export type ExpenseDraft = {
   month: Competence;
   bank: string | null;
   paymentType: PaymentType | null;
+  invoice?: { cardId: number; month: Competence; requestId: string };
   installments: { total: number; amountMode: "total" | "perInstallment" } | null;
 };
 
@@ -553,29 +555,51 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
       "Prepara um rascunho de despesa quando o usuário pede para lançar/registrar um gasto. NÃO grava nada: o app mostra um botão para o usuário confirmar. Sem conta = dinheiro ou empréstimo.",
     input: z.object({
       name: z.string().trim().min(1).max(255).describe("Descrição da despesa."),
-      amount: zAmount,
-      category: z.string().trim().min(1).max(100).optional().describe("Categoria (nome ou rótulo). Padrão: Outro."),
+      amount: zAmount.describe('Copie o valor citado, sem fazer contas. Para "6x de R$ 232,90" envie "232,90", nunca o total calculado.'),
+      category: z.string().trim().min(1).max(100).optional().describe("Categoria somente se o usuário a informou. Omita para usar Outro."),
       date: zISODate.optional().describe("Data AAAA-MM-DD. Padrão: hoje."),
+      invoiceMonth: zCompetence.optional().describe("Mês de vencimento da 1ª fatura, AAAA-MM. Use quando o usuário escolher uma fatura. Não substitui a data da compra."),
       bankName: zBankName,
       paymentType: zPaymentType,
       installments: z.number().int().min(1).max(MAX_INSTALLMENTS).optional().describe("Número de parcelas (padrão: 1)."),
       amountMode: z
         .enum(["total", "perInstallment"])
         .default("total")
-        .describe("Com parcelas: 'total' se o valor é o total da compra, 'perInstallment' se é o valor de cada parcela."),
+        .describe("Com parcelas: 'total' se o valor citado é o total da compra; 'perInstallment' se foi dito '6x de R$ 232,90' ou outro valor por parcela."),
     }),
     run: async (ctx, a) => {
       const valueCents = amountToCents(a.amount);
       const n = a.installments ?? 1;
       if (valueCents > MAX_EXPENSE_CENTS) throw new ToolError("Valor acima do máximo permitido");
       if (n > 1 && a.amountMode === "total" && valueCents < n) throw new ToolError("Cada parcela precisa ser de pelo menos R$ 0,01");
-      const [userBanks, cats] = await Promise.all([a.bankName ? loadBanks(ctx) : Promise.resolve([] as UserBank[]), loadCategories(ctx)]);
-      const bank = a.bankName ? findBank(userBanks, a.bankName) : null;
-      const paymentType: PaymentType | null = bank ? (a.paymentType ?? (isCard(bank) ? "credit" : "debit")) : null;
-      if (paymentType === "credit" && bank && !isCard(bank)) throw new ToolError(`${bank.name} não é um cartão de crédito`);
-      const category = categoryOrDefault(cats, a.category);
       const day = a.date ?? ctx.today;
       const month = day.slice(0, 7);
+      if (a.invoiceMonth) {
+        if (!ctx.supportsInvoiceDraft) throw new ToolError("Esta versão do app não consegue confirmar uma compra em uma fatura específica.");
+        if (a.invoiceMonth < month) throw new ToolError("A fatura é anterior à data da compra. Pergunte a data da compra ou confirme o mês e ano da fatura.");
+        if (a.paymentType === "debit") throw new ToolError("Débito não vai para a fatura do cartão. Pergunte se a compra foi no crédito.");
+      }
+
+      const [userBanks, cats] = await Promise.all([
+        a.bankName || a.invoiceMonth ? loadBanks(ctx) : Promise.resolve([]),
+        loadCategories(ctx),
+      ]);
+      let bank: UserBank | null;
+      if (a.invoiceMonth) {
+        const cards = userBanks.filter(isCard);
+        if (cards.length === 0) throw new ToolError("Cadastre um cartão de crédito para lançar nessa fatura.");
+        if (!a.bankName && cards.length > 1) {
+          throw new ToolError(`Há mais de um cartão. Pergunte ao usuário qual usar: ${cards.map((card) => card.name).join(", ")}.`);
+        }
+        bank = a.bankName ? findBank(cards, a.bankName, "cartão") : cards[0];
+      } else {
+        bank = a.bankName ? findBank(userBanks, a.bankName) : null;
+      }
+      const paymentType: PaymentType | null = bank
+        ? a.invoiceMonth ? "credit" : a.paymentType ?? (isCard(bank) ? "credit" : "debit")
+        : null;
+      if (paymentType === "credit" && bank && !isCard(bank)) throw new ToolError(`${bank.name} não é um cartão de crédito`);
+      const category = categoryOrDefault(cats, a.category);
 
       const draft: ExpenseDraft = {
         name: a.name,
@@ -586,6 +610,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
         month,
         bank: bank?.name ?? null,
         paymentType,
+        ...(bank && a.invoiceMonth ? { invoice: { cardId: bank.id, month: a.invoiceMonth, requestId: randomUUID() } } : {}),
         installments: n > 1 ? { total: n, amountMode: a.amountMode } : null,
       };
       return {

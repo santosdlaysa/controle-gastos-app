@@ -155,6 +155,16 @@ describe("computeInvoiceMonths", () => {
     expect(computeInvoiceMonths([row(1, "2026-03-01")], { closingDay: null, dueDay: null }).get(1)).toBeNull();
     expect(computeInvoiceMonths([row(1, "2026-03-01")], null).get(1)).toBeNull();
   });
+
+  it("mantém a fatura escolhida mesmo quando o ciclo muda ou fica sem datas", () => {
+    const rows = [
+      row(1, "2026-12-10", { invoiceMonthOverride: "2027-01" }),
+      row(2, "2027-01-10", { invoiceMonthOverride: "2027-02" }),
+    ];
+    for (const cycle of [card, { closingDay: 25, dueDay: 28 }, { closingDay: null, dueDay: null }]) {
+      expect([...computeInvoiceMonths(rows, cycle).values()]).toEqual(["2027-01", "2027-02"]);
+    }
+  });
 });
 
 describe("recurrenceForecast", () => {

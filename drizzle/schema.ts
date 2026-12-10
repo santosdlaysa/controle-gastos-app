@@ -131,6 +131,8 @@ export const expenses = pgTable(
     paidWithBenefit: boolean("paidWithBenefit").default(false).notNull(),
     /** Competência da fatura do cartão (Fase 4). */
     invoiceMonth: varchar("invoiceMonth", { length: 7 }),
+    /** Fatura escolhida explicitamente para este lançamento. */
+    invoiceMonthOverride: varchar("invoiceMonthOverride", { length: 7 }),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
   },

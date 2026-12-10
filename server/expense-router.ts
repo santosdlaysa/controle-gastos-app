@@ -16,6 +16,7 @@ import {
 } from "./expense-db";
 import { MAX_INSTALLMENTS } from "./finance/installments";
 import { toDecimal } from "../shared/money";
+import { zCompetence } from "../shared/competence";
 
 const categoryEnum = z.string().min(1).max(100);
 const sourceEnum = z.enum(["manual", "pluggy", "nubank"]);
@@ -64,13 +65,14 @@ export const expenseRouter = router({
         category: categoryEnum,
         value: z.number().positive(),
         date: z.string(),
-        month: z.string().regex(/^\d{4}-\d{2}$/),
+        month: zCompetence,
         quantity: z.string().optional(),
         paid: z.boolean().optional(),
         source: sourceEnum.optional(),
         clientId: z.string().optional(),
         bank: z.string().max(100).optional(),
         paymentType: paymentTypeEnum.optional(),
+        invoice: z.object({ cardId: z.number().int().positive(), month: zCompetence }).optional(),
         expenseType: expenseTypeZodEnum.optional(),
         debtorId: z.number().int().positive().nullable().optional(),
         /**
@@ -106,7 +108,7 @@ export const expenseRouter = router({
         paymentType: input.paymentType ?? null,
         expenseType: input.expenseType ?? null,
         debtorId: input.debtorId ?? null,
-      }, installments);
+      }, installments, input.invoice);
     }),
 
   update: protectedProcedure

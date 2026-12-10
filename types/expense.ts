@@ -50,6 +50,8 @@ export type ExpenseDeleteScope = ExpenseScope | 'all';
 export type ExpenseFormData = Omit<Expense, 'id' | 'date' | 'month'> & {
   date?: string;
   targetMonth?: string;
+  invoice?: { cardId: number; month: string };
+  clientId?: string;
   scope?: ExpenseScope;
   /** Nova despesa parcelada */
   installments?: { total: number; current: number; amountMode: 'perInstallment' | 'total' };

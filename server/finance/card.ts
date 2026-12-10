@@ -98,6 +98,7 @@ export type InvoiceRow = {
   paymentType: string | null;
   installmentGroupId: string | null;
   installmentNumber: number | null;
+  invoiceMonthOverride?: Competence | null;
 };
 
 /** Parcela de referência de um grupo (fora do lote) com a fatura já definida. */
@@ -105,7 +106,9 @@ export type InvoiceAnchor = { installmentNumber: number; invoiceMonth: Competenc
 
 /**
  * invoiceMonth de cada linha do lote (todas do mesmo cartão `card`):
- * - não crédito ou cartão sem ciclo → null (leituras usam coalesce com month);
+ * - não crédito ou sem cartão → null;
+ * - fatura escolhida explicitamente → mantém a escolha mesmo sem ciclo;
+ * - cartão sem ciclo e sem escolha → null (leituras usam coalesce com month);
  * - parcela com âncora (outra parcela do grupo, mesmo cartão) → âncora + (n − nÂncora);
  * - parcela sem âncora: a de menor número do lote é calculada pela data e as
  *   demais seguem mês a mês (parcela k = fatura da 1ª + k − 1);
@@ -125,11 +128,22 @@ export function computeInvoiceMonths(
   const groupBase = new Map<string, InvoiceAnchor>(anchors);
   const sorted = [...rows].sort((a, b) => (a.installmentNumber ?? 0) - (b.installmentNumber ?? 0));
   for (const row of sorted) {
-    if (row.paymentType !== "credit" || !hasCycle(card)) {
+    if (row.paymentType !== "credit" || !card) {
       result.set(row.id, null);
       continue;
     }
     const n = row.installmentNumber;
+    if (row.invoiceMonthOverride) {
+      result.set(row.id, row.invoiceMonthOverride);
+      if (row.installmentGroupId && n != null) {
+        groupBase.set(row.installmentGroupId, { installmentNumber: n, invoiceMonth: row.invoiceMonthOverride });
+      }
+      continue;
+    }
+    if (!hasCycle(card)) {
+      result.set(row.id, null);
+      continue;
+    }
     if (row.installmentGroupId && n != null) {
       const base = groupBase.get(row.installmentGroupId);
       if (base) {

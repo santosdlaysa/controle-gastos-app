@@ -70,6 +70,7 @@ export const assistantRouter = router({
           .refine((m) => m[m.length - 1].role === "user", { message: "A última mensagem deve ser do usuário" }),
         /** Competência que o usuário está vendo (opcional; apps antigos mandam sempre). */
         month: zCompetence.optional(),
+        supportsInvoiceDraft: z.boolean().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -91,7 +92,7 @@ export const assistantRouter = router({
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Banco de dados indisponível" });
 
       try {
-        return await runAssistantChat({ db, userId, today: todayISO() }, input.messages, { config, month: input.month });
+        return await runAssistantChat({ db, userId, today: todayISO(), supportsInvoiceDraft: input.supportsInvoiceDraft }, input.messages, { config, month: input.month });
       } catch (e) {
         console.error(`[assistant] falha ao consultar o provedor: ${providerErrorDetail(e)}`);
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "O assistente não respondeu agora. Tente novamente em instantes." });

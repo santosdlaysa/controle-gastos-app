@@ -73,6 +73,9 @@ function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: 
     ['Data', `${dateBR(d.date)} (${competenceLabel(d.month)})`],
     ['Pagamento', payment],
   ];
+  if (d.invoice) {
+    rows.push([n > 1 ? 'Primeira fatura' : 'Fatura', competenceLabel(d.invoice.month)]);
+  }
 
   return (
     <View style={{ marginTop: 8, borderRadius: 14, borderWidth: 1, borderColor: ACCENT + '55', backgroundColor: ACCENT + '12', padding: 14, gap: 8 }}>
@@ -179,7 +182,7 @@ export default function AssistantScreen() {
     setItems((list) => [...list, userItem]);
     setText('');
     try {
-      const reply = await chat.mutateAsync({ messages: history, month: localToday().slice(0, 7) });
+      const reply = await chat.mutateAsync({ messages: history, month: localToday().slice(0, 7), supportsInvoiceDraft: true });
       setItems((list) => [...list, { id: nextId(), role: 'assistant', content: reply.message, action: reply.suggestedAction, actionState: 'idle' }]);
     } catch (e) {
       if (e instanceof TRPCClientError && e.data?.code === 'PRECONDITION_FAILED') void status.refetch();
@@ -201,6 +204,8 @@ export default function AssistantScreen() {
         paid: false,
         bank: d.bank,
         paymentType: d.paymentType,
+        invoice: d.invoice && { cardId: d.invoice.cardId, month: d.invoice.month },
+        clientId: d.invoice ? `assistant:${d.invoice.requestId}` : undefined,
         installments: d.installments ? { total: d.installments.total, current: 1, amountMode: d.installments.amountMode } : undefined,
       });
       patch(item.id, { actionState: 'done' });

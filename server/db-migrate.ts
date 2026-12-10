@@ -392,6 +392,7 @@ export async function ensureSchema(databaseUrl: string): Promise<void> {
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "recurrenceId" integer`;
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "paidWithBenefit" boolean NOT NULL DEFAULT false`;
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "invoiceMonth" varchar(7)`;
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS "invoiceMonthOverride" varchar(7)`;
     await sql`
       CREATE UNIQUE INDEX IF NOT EXISTS expenses_installment_idx
       ON expenses ("installmentGroupId", "installmentNumber") WHERE "installmentGroupId" IS NOT NULL

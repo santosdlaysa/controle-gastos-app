@@ -115,7 +115,13 @@ export async function updateRowInTx(
 
   await tx
     .update(expenses)
-    .set({ ...data, ...(bankId !== undefined && { bankId }), balanceApplied, updatedAt: new Date() })
+    .set({
+      ...data,
+      ...(bankId !== undefined && { bankId }),
+      ...(paymentOrBankChanged && old.invoiceMonthOverride && { invoiceMonthOverride: null }),
+      balanceApplied,
+      updatedAt: new Date(),
+    })
     .where(and(eq(expenses.id, old.id), eq(expenses.userId, userId)));
 
   // Fatura do cartão: muda com a data, a conta ou o tipo de pagamento. Data
@@ -189,6 +195,7 @@ export async function refreshInvoiceMonths(
       installmentNumber: expenses.installmentNumber,
       bankId: expenses.bankId,
       invoiceMonth: expenses.invoiceMonth,
+      invoiceMonthOverride: expenses.invoiceMonthOverride,
     })
     .from(expenses)
     .where(and(eq(expenses.userId, userId), inArray(expenses.id, ids)));
