@@ -4,6 +4,7 @@ import { BannerAd, BannerAdSize, TestIds } from 'react-native-google-mobile-ads'
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useColors } from '@/hooks/use-colors';
 import { usePurchases } from '@/hooks/use-purchases';
+import { SubscriptionLegalLinks } from '@/components/subscription-legal-links';
 
 const BANNER_AD_UNIT_ID = Platform.select({
   ios: process.env.EXPO_PUBLIC_ADMOB_IOS_BANNER ?? TestIds.ADAPTIVE_BANNER,
@@ -182,6 +183,8 @@ export function AdBanner() {
                     </Text>
                   </View>
                 </Pressable>
+
+                <SubscriptionLegalLinks />
 
                 {/* Fechar */}
                 <Pressable

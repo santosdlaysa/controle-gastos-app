@@ -114,8 +114,14 @@ const config: ExpoConfig = {
     [
       "react-native-google-mobile-ads",
       {
-        androidAppId: process.env.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID,
-        iosAppId: process.env.EXPO_PUBLIC_ADMOB_IOS_APP_ID,
+        // Keep native app IDs available while Expo evaluates app.config.ts.
+        // EAS profile env values are loaded later in some config-resolution paths.
+        androidAppId:
+          process.env.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID ??
+          "ca-app-pub-6632812168210069~8756904139",
+        iosAppId:
+          process.env.EXPO_PUBLIC_ADMOB_IOS_APP_ID ??
+          "ca-app-pub-6632812168210069~8921012511",
       },
     ],
 

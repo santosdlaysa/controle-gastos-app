@@ -27,6 +27,7 @@ import { trpc } from '@/lib/trpc';
 import { Toast, useToast } from '@/components/toast';
 import { SectionLabel } from '@/components/ui/section';
 import { usePurchases } from '@/hooks/use-purchases';
+import { SubscriptionLegalLinks } from '@/components/subscription-legal-links';
 import { formatBRL, fromCents, toCents, toMoneyInput } from '@/shared/money';
 import { budgetFormPayload } from '@/lib/budget-form';
 import { showAlert } from '@/lib/alert';
@@ -363,6 +364,7 @@ export default function SettingsScreen() {
                   <MaterialIcons name="chevron-right" size={20} color={colors.muted} />
                 </View>
               </TouchableOpacity>
+              <SubscriptionLegalLinks />
             </>
           )}
         </SettingCard>
