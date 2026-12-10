@@ -36,7 +36,7 @@ import {
  * ao lado (`xBRL`), para o modelo não fazer contas.
  */
 
-export type ToolContext = { db: Db; userId: number; today: string; supportsInvoiceDraft?: boolean };
+export type ToolContext = { db: Db; userId: number; today: string; supportsInvoiceDraft?: boolean; requestedInvoiceMonth?: Competence };
 
 /** Erro de uso (argumento inválido, conta inexistente...): a mensagem volta para o modelo. */
 export class ToolError extends Error {}
@@ -141,6 +141,28 @@ export function findBank<B extends { name: string }>(list: B[], name: string, ki
   const known = list.map((b) => b.name).join(", ");
   if (kind === "cartão") throw new ToolError(`Cartão "${name}" não encontrado. ${known ? `Cartões: ${known}.` : "Nenhum cartão cadastrado."}`);
   throw new ToolError(`Conta "${name}" não encontrada. ${known ? `Contas: ${known}.` : "Nenhuma conta cadastrada."}`);
+}
+
+const cardName = (name: string) => norm(name).replace(/\bbacno\b/g, "banco").replace(/[^a-z0-9]+/g, " ").trim();
+const bancoDoBrasilCard = /\b(?:banco(?: do)? brasil|bb|ourocard)\b/;
+const bancoDoBrasilReference = /^(?:cartao(?: de credito)?(?: do)? )?(?:banco(?: do)? brasil|bb|ourocard)(?: (?:credito|cartao))?$/;
+
+/** Só resolve um apelido de instituição se houver um cartão que corresponda. */
+export function findInvoiceCard<B extends { name: string }>(cards: B[], name: string): B {
+  const reference = cardName(name);
+  const exact = cards.filter((card) => cardName(card.name) === reference);
+  if (exact.length === 1) return exact[0];
+
+  const issuerMatches = bancoDoBrasilReference.test(reference)
+    ? cards.filter((card) => bancoDoBrasilCard.test(cardName(card.name)))
+    : [];
+  if (issuerMatches.length === 1) return issuerMatches[0];
+
+  const ambiguous = exact.length > 1 ? exact : issuerMatches;
+  if (ambiguous.length > 1) {
+    throw new ToolError(`Mais de um cartão corresponde a "${name}". Pergunte qual usar: ${ambiguous.map((card) => card.name).join(", ")}.`);
+  }
+  return findBank(cards, name, "cartão");
 }
 
 type Category = { name: string; label: string };
@@ -391,7 +413,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
     input: z.object({ bankName: zBankName, month: zCompetence.optional().describe("Competência da fatura (mês do vencimento), AAAA-MM.") }),
     run: async (ctx, { bankName, month }) => {
       const cards = (await loadBanks(ctx)).filter(isCard);
-      const selected = bankName ? [findBank(cards, bankName, "cartão")] : cards;
+      const selected = bankName ? [findInvoiceCard(cards, bankName)] : cards;
       const from = month ?? ctx.today.slice(0, 7);
       const count = month ? 1 : 3;
       return {
@@ -574,29 +596,32 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
       if (n > 1 && a.amountMode === "total" && valueCents < n) throw new ToolError("Cada parcela precisa ser de pelo menos R$ 0,01");
       const day = a.date ?? ctx.today;
       const month = day.slice(0, 7);
-      if (a.invoiceMonth) {
+      const invoiceMonth = a.invoiceMonth && ctx.requestedInvoiceMonth?.slice(-2) === a.invoiceMonth.slice(-2)
+        ? ctx.requestedInvoiceMonth
+        : a.invoiceMonth;
+      if (invoiceMonth) {
         if (!ctx.supportsInvoiceDraft) throw new ToolError("Esta versão do app não consegue confirmar uma compra em uma fatura específica.");
-        if (a.invoiceMonth < month) throw new ToolError("A fatura é anterior à data da compra. Pergunte a data da compra ou confirme o mês e ano da fatura.");
+        if (invoiceMonth < month) throw new ToolError("A fatura é anterior à data da compra. Pergunte a data da compra ou confirme o mês e ano da fatura.");
         if (a.paymentType === "debit") throw new ToolError("Débito não vai para a fatura do cartão. Pergunte se a compra foi no crédito.");
       }
 
       const [userBanks, cats] = await Promise.all([
-        a.bankName || a.invoiceMonth ? loadBanks(ctx) : Promise.resolve([]),
+        a.bankName || invoiceMonth ? loadBanks(ctx) : Promise.resolve([]),
         loadCategories(ctx),
       ]);
       let bank: UserBank | null;
-      if (a.invoiceMonth) {
+      if (invoiceMonth) {
         const cards = userBanks.filter(isCard);
         if (cards.length === 0) throw new ToolError("Cadastre um cartão de crédito para lançar nessa fatura.");
         if (!a.bankName && cards.length > 1) {
           throw new ToolError(`Há mais de um cartão. Pergunte ao usuário qual usar: ${cards.map((card) => card.name).join(", ")}.`);
         }
-        bank = a.bankName ? findBank(cards, a.bankName, "cartão") : cards[0];
+        bank = a.bankName ? findInvoiceCard(cards, a.bankName) : cards[0];
       } else {
         bank = a.bankName ? findBank(userBanks, a.bankName) : null;
       }
       const paymentType: PaymentType | null = bank
-        ? a.invoiceMonth ? "credit" : a.paymentType ?? (isCard(bank) ? "credit" : "debit")
+        ? invoiceMonth ? "credit" : a.paymentType ?? (isCard(bank) ? "credit" : "debit")
         : null;
       if (paymentType === "credit" && bank && !isCard(bank)) throw new ToolError(`${bank.name} não é um cartão de crédito`);
       const category = categoryOrDefault(cats, a.category);
@@ -610,7 +635,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
         month,
         bank: bank?.name ?? null,
         paymentType,
-        ...(bank && a.invoiceMonth ? { invoice: { cardId: bank.id, month: a.invoiceMonth, requestId: randomUUID() } } : {}),
+        ...(bank && invoiceMonth ? { invoice: { cardId: bank.id, month: invoiceMonth, requestId: randomUUID() } } : {}),
         installments: n > 1 ? { total: n, amountMode: a.amountMode } : null,
       };
       return {

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantConfig } from "../../server/_core/env";
 import { chatCompletionsUrl, type InvokeParams } from "../../server/_core/llm";
-import { MAX_TOOL_ROUNDS, runAssistantChat, systemPrompt } from "../../server/assistant/chat";
-import { amountToCents, findBank, interestToBps, present, runTool, TOOL_DEFINITIONS, ToolError, type ToolContext } from "../../server/assistant/tools";
+import { invoiceMonthWithoutYear, MAX_TOOL_ROUNDS, runAssistantChat, systemPrompt } from "../../server/assistant/chat";
+import { amountToCents, findBank, findInvoiceCard, interestToBps, present, runTool, TOOL_DEFINITIONS, ToolError, type ToolContext } from "../../server/assistant/tools";
 
 // O provedor nunca é chamado de verdade
 const invoke = vi.hoisted(() => vi.fn());
@@ -59,6 +59,27 @@ describe("ferramentas do assistente: argumentos", () => {
     expect(findBank(banks, "nubank credito").name).toBe("Nubank Crédito");
     expect(() => findBank(banks, "nubank")).toThrow(/Contas: Itaú, Nubank Crédito, Nubank Conta/);
     expect(() => findBank([], "Inter")).toThrow(/Nenhuma conta cadastrada/);
+  });
+
+  it("fatura do Banco do Brasil reconhece BB, Ourocard e erro de digitação", () => {
+    const nubank = { name: "Nubank" };
+    const ourocard = { name: "Ourocard Visa" };
+    const bb = { name: "BB Platinum" };
+    expect(findInvoiceCard([nubank, ourocard], "bacno do brasil")).toBe(ourocard);
+    expect(findInvoiceCard([nubank, bb], "Cartão do Banco do Brasil")).toBe(bb);
+    expect(findInvoiceCard([{ name: "Banco do Brasil" }], "BB").name).toBe("Banco do Brasil");
+    expect(() => findInvoiceCard([nubank], "Banco do Brasil")).toThrow(/não encontrado/);
+    expect(() => findInvoiceCard([nubank, ourocard, bb], "Banco do Brasil")).toThrow(/Pergunte qual usar: Ourocard Visa, BB Platinum/);
+    expect(findInvoiceCard([nubank, ourocard, bb], "BB Platinum")).toBe(bb);
+  });
+
+  it("mês sem ano usa a próxima fatura e preserva pedidos com ano explícito ou relativos", () => {
+    const today = "2026-12-10";
+    expect(invoiceMonthWithoutYear("Compra na fatura do Banco do Brasil em janeiro", today)).toBe("2027-01");
+    expect(invoiceMonthWithoutYear("Compra na fatura de dezembro", today)).toBe("2026-12");
+    expect(invoiceMonthWithoutYear("Compra na fatura de janeiro de 2026", today)).toBeUndefined();
+    expect(invoiceMonthWithoutYear("Compra na fatura de janeiro do ano passado", today)).toBeUndefined();
+    expect(invoiceMonthWithoutYear("Compra na fatura de janeiro ou fevereiro", today)).toBeUndefined();
   });
 
   it("definições: nomes únicos, parâmetros objeto e nenhuma pede userId", () => {
