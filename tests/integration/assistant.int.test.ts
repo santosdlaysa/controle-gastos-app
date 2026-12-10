@@ -214,7 +214,7 @@ describeDb("assistente financeiro (ferramentas e chat)", () => {
     const r = await api.assistant.chat({ messages: [{ role: "user", content: "Lança 45,90 de farmácia" }] });
     expect(r.suggestedAction).toEqual({
       type: "create_expense",
-      draft: expect.objectContaining({ name: "Farmácia", valueCents: 4_590, category: "saude", categoryLabel: "Saúde", bank: null, paymentType: null }),
+      draft: expect.objectContaining({ name: "Farmácia", valueCents: 4_590, category: "saude", categoryLabel: "Saúde", bank: null, paymentType: null, month: NOW, monthSelectable: true }),
     });
     expect(await countAll()).toEqual(before);
 
@@ -223,6 +223,24 @@ describeDb("assistente financeiro (ferramentas e chat)", () => {
     await api.expense.create({ name: d.name, category: d.category, value: d.valueCents / 100, date: d.date, month: d.month });
     const after = await run(ctxA, "list_expenses", { category: "saude" });
     expect(after).toMatchObject({ count: 1, totalCents: 4_590 });
+  });
+
+  it.each([
+    ["este mês", NOW],
+    ["próximo mês", addMonths(NOW, 1)],
+  ])("chat: o rascunho de %s usa a competência escolhida com a data da compra intacta", async (label, targetMonth) => {
+    const api = callerFor(await createTestUser());
+    invoke
+      .mockResolvedValueOnce(toolCalls({ name: "propose_expense", args: { name: "Farmácia", amount: "45,90", date: TODAY, targetMonth } }))
+      .mockResolvedValueOnce(answer("Confira o rascunho antes de lançar."));
+
+    const { suggestedAction } = await api.assistant.chat({ messages: [{ role: "user", content: `Lança 45,90 da compra de hoje na farmácia para ${label}` }] });
+    const draft = suggestedAction!.draft;
+    expect(draft).toMatchObject({ month: targetMonth, date: `${TODAY}T12:00:00.000Z` });
+    expect(draft.monthSelectable).toBeUndefined();
+    await api.expense.create({ name: draft.name, category: draft.category, value: draft.valueCents / 100, date: draft.date, month: draft.month });
+    expect(await api.expense.getByMonth({ month: targetMonth })).toMatchObject([{ name: "Farmácia", date: draft.date }]);
+    expect(await api.expense.getByMonth({ month: targetMonth === NOW ? addMonths(NOW, 1) : NOW })).toHaveLength(0);
   });
 
   it("chat: confirmação lança as parcelas nas faturas escolhidas e mantém a data da compra", async () => {
@@ -236,9 +254,11 @@ describeDb("assistente financeiro (ferramentas e chat)", () => {
       .mockResolvedValueOnce(answer("Confira o rascunho antes de lançar."));
 
     const before = await countAll();
-    const { suggestedAction } = await api.assistant.chat({ messages, supportsInvoiceDraft: true });
+    const { message, suggestedAction } = await api.assistant.chat({ messages, supportsInvoiceDraft: true });
     const draft = suggestedAction!.draft;
-    expect(draft).toMatchObject({ bank: card.name, paymentType: "credit", month: "2026-12", invoice: { cardId: card.id, month: "2027-01" } });
+    expect(draft).toMatchObject({ bank: card.name, paymentType: "credit", date: "2026-12-10T12:00:00.000Z", month: "2027-01", invoice: { cardId: card.id, month: "2027-01" } });
+    expect(draft.monthSelectable).toBeUndefined();
+    expect(message).toContain("lista de despesas de jan/2027");
     expect(await countAll()).toEqual(before);
 
     const input = {
@@ -262,6 +282,9 @@ describeDb("assistente financeiro (ferramentas e chat)", () => {
     expect(december.items).toHaveLength(0);
     expect(january.items).toMatchObject([{ name: "TV", date: "2026-12-10T12:00:00.000Z", value: "232.90", installmentNumber: 1 }]);
     expect(february.items).toMatchObject([{ name: "TV", value: "232.90", installmentNumber: 2 }]);
+    expect(await api.expense.getByMonth({ month: "2026-12" })).toHaveLength(0);
+    expect(await api.expense.getByMonth({ month: "2027-01" })).toMatchObject([{ name: "TV", date: draft.date, invoiceMonth: "2027-01" }]);
+    expect(await api.expense.getByMonth({ month: "2027-02" })).toMatchObject([{ name: "TV", invoiceMonth: "2027-02" }]);
     await expect(callerFor(b).expense.create(input)).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 

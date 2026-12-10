@@ -9,7 +9,7 @@ import { errorMessage, localToday } from '@/components/ui/sheet-form';
 import { useAssistant, type SuggestedAction } from '@/hooks/use-assistant';
 import { useColors } from '@/hooks/use-colors';
 import { useExpenses } from '@/hooks/use-expenses';
-import { competenceLabel } from '@/shared/competence';
+import { addMonths, competenceLabel } from '@/shared/competence';
 import { formatBRL, fromCents } from '@/shared/money';
 
 /**
@@ -58,9 +58,12 @@ function dateBR(iso: string) {
   return `${d}/${m}/${y}`;
 }
 
-function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: () => void; onDismiss: () => void }) {
+type DraftActions = { onConfirm: (month: string) => void; onDismiss: () => void };
+
+function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem } & DraftActions) {
   const colors = useColors();
   const d = item.action!.draft;
+  const [targetMonth, setTargetMonth] = useState(d.month);
   const state = item.actionState ?? 'idle';
   const n = d.installments?.total ?? 1;
   const value = n > 1
@@ -70,9 +73,11 @@ function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: 
   const rows: [string, string][] = [
     ['Valor', value],
     ['Categoria', d.categoryLabel],
-    ['Data', `${dateBR(d.date)} (${competenceLabel(d.month)})`],
+    ['Data da compra', dateBR(d.date)],
     ['Pagamento', payment],
   ];
+  const showMonthOptions = d.monthSelectable && state === 'idle';
+  if (!showMonthOptions) rows.push(['Mês do lançamento', competenceLabel(targetMonth)]);
   if (d.invoice) {
     rows.push([n > 1 ? 'Primeira fatura' : 'Fatura', competenceLabel(d.invoice.month)]);
   }
@@ -89,6 +94,25 @@ function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: 
           <Text style={{ flexShrink: 1, textAlign: 'right', fontSize: 13, fontWeight: '600', color: colors.foreground }}>{text}</Text>
         </View>
       ))}
+      {showMonthOptions && (
+        <View style={{ gap: 6 }}>
+          <Text style={{ fontSize: 13, color: colors.muted }}>Mês do lançamento</Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {[d.month, addMonths(d.month, 1)].map((month, index) => (
+              <Pressable
+                key={month}
+                onPress={() => setTargetMonth(month)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: month === targetMonth }}
+                style={{ flex: 1, alignItems: 'center', padding: 8, borderRadius: 10, borderWidth: 1, borderColor: month === targetMonth ? colors.tint : colors.border }}
+              >
+                <Text style={{ textAlign: 'center', fontSize: 13, fontWeight: '600', color: colors.foreground }}>{index === 0 ? 'Este mês' : 'Próximo mês'}</Text>
+                <Text style={{ fontSize: 12, color: colors.muted }}>{competenceLabel(month)}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
 
       {state === 'done' ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
@@ -102,7 +126,7 @@ function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: 
           {!!item.actionError && <Text style={{ fontSize: 13, fontWeight: '600', color: colors.error }}>{item.actionError}</Text>}
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
             <Pressable
-              onPress={onConfirm}
+              onPress={() => onConfirm(targetMonth)}
               disabled={state === 'saving'}
               accessibilityRole="button"
               style={({ pressed }) => ({ flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 10, paddingVertical: 11, backgroundColor: colors.tint, opacity: pressed ? 0.7 : 1 })}
@@ -124,7 +148,7 @@ function DraftCard({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: 
   );
 }
 
-function Bubble({ item, onConfirm, onDismiss }: { item: ChatItem; onConfirm: () => void; onDismiss: () => void }) {
+function Bubble({ item, onConfirm, onDismiss }: { item: ChatItem } & DraftActions) {
   const colors = useColors();
   const mine = item.role === 'user';
   return (
@@ -190,7 +214,7 @@ export default function AssistantScreen() {
     }
   };
 
-  const confirm = async (item: ChatItem) => {
+  const confirm = async (item: ChatItem, targetMonth: string) => {
     const d = item.action?.draft;
     if (!d || item.actionState === 'saving' || item.actionState === 'done') return;
     patch(item.id, { actionState: 'saving', actionError: null });
@@ -200,7 +224,7 @@ export default function AssistantScreen() {
         category: d.category,
         value: fromCents(d.valueCents),
         date: d.date,
-        targetMonth: d.month,
+        targetMonth,
         paid: false,
         bank: d.bank,
         paymentType: d.paymentType,
@@ -302,7 +326,7 @@ export default function AssistantScreen() {
               <Bubble
                 key={item.id}
                 item={item}
-                onConfirm={() => void confirm(item)}
+                onConfirm={(targetMonth) => void confirm(item, targetMonth)}
                 onDismiss={() => patch(item.id, { actionState: 'dismissed' })}
               />
             ))}

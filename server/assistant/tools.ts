@@ -214,6 +214,7 @@ export type ExpenseDraft = {
   /** ISO (meio-dia UTC), como as despesas gravadas. */
   date: string;
   month: Competence;
+  monthSelectable?: true;
   bank: string | null;
   paymentType: PaymentType | null;
   invoice?: { cardId: number; month: Competence; requestId: string };
@@ -579,7 +580,8 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
       name: z.string().trim().min(1).max(255).describe("Descrição da despesa."),
       amount: zAmount.describe('Copie o valor citado, sem fazer contas. Para "6x de R$ 232,90" envie "232,90", nunca o total calculado.'),
       category: z.string().trim().min(1).max(100).optional().describe("Categoria somente se o usuário a informou. Omita para usar Outro."),
-      date: zISODate.optional().describe("Data AAAA-MM-DD. Padrão: hoje."),
+      date: zISODate.optional().describe("Data da compra, AAAA-MM-DD. Envie somente se o usuário informou a data."),
+      targetMonth: zCompetence.optional().describe("Mês do lançamento na lista de despesas, AAAA-MM. Envie somente se o usuário escolheu esse mês separadamente da data da compra e da fatura."),
       invoiceMonth: zCompetence.optional().describe("Mês de vencimento da 1ª fatura, AAAA-MM. Use quando o usuário escolher uma fatura. Não substitui a data da compra."),
       bankName: zBankName,
       paymentType: zPaymentType,
@@ -595,13 +597,13 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
       if (valueCents > MAX_EXPENSE_CENTS) throw new ToolError("Valor acima do máximo permitido");
       if (n > 1 && a.amountMode === "total" && valueCents < n) throw new ToolError("Cada parcela precisa ser de pelo menos R$ 0,01");
       const day = a.date ?? ctx.today;
-      const month = day.slice(0, 7);
+      const purchaseMonth = day.slice(0, 7);
       const invoiceMonth = a.invoiceMonth && ctx.requestedInvoiceMonth?.slice(-2) === a.invoiceMonth.slice(-2)
         ? ctx.requestedInvoiceMonth
         : a.invoiceMonth;
       if (invoiceMonth) {
         if (!ctx.supportsInvoiceDraft) throw new ToolError("Esta versão do app não consegue confirmar uma compra em uma fatura específica.");
-        if (invoiceMonth < month) throw new ToolError("A fatura é anterior à data da compra. Pergunte a data da compra ou confirme o mês e ano da fatura.");
+        if (invoiceMonth < purchaseMonth) throw new ToolError("A fatura é anterior à data da compra. Pergunte a data da compra ou confirme o mês e ano da fatura.");
         if (a.paymentType === "debit") throw new ToolError("Débito não vai para a fatura do cartão. Pergunte se a compra foi no crédito.");
       }
 
@@ -631,8 +633,9 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
         valueCents,
         category: category.name,
         categoryLabel: category.label,
-        date: occurrenceDate(month, parseInt(day.slice(8, 10), 10)),
-        month,
+        date: occurrenceDate(purchaseMonth, parseInt(day.slice(8, 10), 10)),
+        month: a.targetMonth ?? invoiceMonth ?? purchaseMonth,
+        ...(!a.targetMonth && !invoiceMonth && !a.date ? { monthSelectable: true } : {}),
         bank: bank?.name ?? null,
         paymentType,
         ...(bank && invoiceMonth ? { invoice: { cardId: bank.id, month: invoiceMonth, requestId: randomUUID() } } : {}),
