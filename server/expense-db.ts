@@ -57,18 +57,28 @@ async function requireDb(): Promise<Db> {
  * Despesas do mês. Antes, materializa as ocorrências das recorrências do mês
  * (só até o mês seguinte ao atual; idempotente).
  */
-export async function getExpensesByMonth(userId: number, month: string, today: string = todayISO()) {
+export async function getExpensesByMonth(userId: number, month: string, today: string = todayISO(), byInvoice = false) {
   const db = await getDb();
   if (!db) return [];
+  const purchaseMonth = eq(expenses.month, month);
+  const visibleMonth = byInvoice
+    ? or(
+        and(eq(expenses.paymentType, "credit"), eq(expenses.invoiceMonth, month)),
+        and(purchaseMonth, or(isNull(expenses.invoiceMonth), sql`${expenses.paymentType} IS DISTINCT FROM 'credit'`)),
+      )
+    : purchaseMonth;
   try {
-    await onceMaterialized(userId, today, month, () => ensureMonthMaterialized(db, userId, month, today));
+    // Uma compra no cartão pode vencer até dois meses após o lançamento.
+    const months = byInvoice ? [addMonths(month, -2), addMonths(month, -1), month] : [month];
+    await Promise.all(months.map((m) => onceMaterialized(userId, today, m, () => ensureMonthMaterialized(db, userId, m, today))));
     const rows = await db
       .select(expenseListColumns)
       .from(expenses)
       .leftJoin(debtors, and(eq(expenses.debtorId, debtors.id), eq(debtors.userId, expenses.userId)))
-      .where(and(eq(expenses.userId, userId), eq(expenses.month, month)));
+      .where(and(eq(expenses.userId, userId), visibleMonth));
     return rows;
-  } catch {
+  } catch (error) {
+    if (byInvoice) throw error;
     // Fallback: select only core columns in case new columns don't exist yet in DB
     const rows = await db.execute(
       sql`SELECT id, "userId", "clientId", name, category, value, date, month, quantity, paid, source, "createdAt", "updatedAt" FROM expenses WHERE "userId" = ${userId} AND month = ${month}`,

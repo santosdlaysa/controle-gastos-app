@@ -65,6 +65,28 @@ describeDb("cartões de crédito e faturas", () => {
       }
     });
 
+    it("prévia do próximo mês usa a fatura no crédito sem mover nem duplicar despesas", async () => {
+      const december = "2026-12";
+      const january = "2027-01";
+      const february = "2027-02";
+      const tv = await buy("TV", 232.90, `${december}-04`, { invoice: { cardId, month: january } });
+      const inJanuary = await buy("Compra em janeiro", 50, `${january}-03`);
+      const laterInvoice = await buy("Compra para fevereiro", 30, `${january}-10`);
+      const cash = await api.expense.create({
+        name: "Ônibus", category: "outro", value: 10, date: at(`${january}-11`), month: january,
+      });
+      const otherUser = callerFor(await createTestUser());
+      await otherUser.expense.create({
+        name: "Outra pessoa", category: "outro", value: 99, date: at(`${january}-11`), month: january,
+      });
+
+      const byInvoice = await api.expense.getByMonth({ month: january, byInvoice: true });
+      expect(byInvoice.map(e => e.id).sort()).toEqual([tv.id, inJanuary.id, cash.id].sort());
+      expect(byInvoice.find(e => e.id === tv.id)).toMatchObject({ month: december, date: at(`${december}-04`), invoiceMonth: january });
+      expect((await api.expense.getByMonth({ month: january })).map(e => e.id).sort()).toEqual([inJanuary.id, laterInvoice.id, cash.id].sort());
+      expect((await api.expense.getByMonth({ month: february, byInvoice: true })).map(e => e.id)).toEqual([laterInvoice.id]);
+    });
+
     it("trocar a data move a compra de fatura; despesa antiga só com o nome do cartão entra pela competência do mês", async () => {
       const { id } = await buy("Mercado", 40, "2026-03-04");
       await api.expense.update({ id, date: at("2026-03-06") });

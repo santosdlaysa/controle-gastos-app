@@ -108,7 +108,11 @@ export function useExpenses(month: string) {
       utils.planning.invalidate(),
     ]);
   const invalidateExpenses = () =>
-    Promise.all([utils.expense.getByMonth.invalidate({ month }), invalidateBanks()]);
+    Promise.all([
+      utils.expense.getByMonth.invalidate({ month }),
+      utils.expense.getByMonth.invalidate({ byInvoice: true }),
+      invalidateBanks(),
+    ]);
 
   // Parcelas, recorrências e edições "esta e as próximas" mexem em vários
   // meses: invalida todos (dívidas e planejamento vêm com invalidateBanks)

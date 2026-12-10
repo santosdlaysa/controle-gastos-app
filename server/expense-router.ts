@@ -36,9 +36,9 @@ async function assertDebtorOwnership(userId: number, debtorId: number | null | u
 
 export const expenseRouter = router({
   getByMonth: protectedProcedure
-    .input(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }))
+    .input(z.object({ month: zCompetence, byInvoice: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
-      return getExpensesByMonth(ctx.user.id, input.month);
+      return getExpensesByMonth(ctx.user.id, input.month, undefined, input.byInvoice);
     }),
 
   getByYear: protectedProcedure

@@ -21,7 +21,7 @@ import { useColors } from '@/hooks/use-colors';
 import { useFocusEffect } from 'expo-router';
 import { ScreenContainer } from '@/components/screen-container';
 import { ExpenseModal } from '@/components/expense-modal';
-import { useExpenses } from '@/hooks/use-expenses';
+import { toExpense, useExpenses } from '@/hooks/use-expenses';
 import { useAuthContext } from '@/lib/auth-context';
 import { CATEGORY_LABELS, CATEGORY_COLORS, Expense } from '@/types/expense';
 import { trpc } from '@/lib/trpc';
@@ -450,8 +450,12 @@ export default function HomeScreen() {
   const { expenses, loading, addExpense, updateExpense, deleteExpense, moveExpenseToNextMonth, generateRemainingInstallments } = useExpenses(month);
 
   const nextMonth = useMemo(() => addMonths(month, 1), [month]);
-  const { data: nextMonthExpenses = [] } = trpc.expense.getByMonth.useQuery({ month: nextMonth });
-  const nextMonthTotal = useMemo(() => nextMonthExpenses.reduce((sum, e) => sum + parseFloat(String(e.value)), 0), [nextMonthExpenses]);
+  const { data: nextMonthRows } = trpc.expense.getByMonth.useQuery({ month: nextMonth, byInvoice: true });
+  const nextMonthExpenses = useMemo(
+    () => (nextMonthRows ?? []).map(row => ({ ...toExpense(row), invoiceMonth: row.invoiceMonth })).sort((a, b) => b.value - a.value),
+    [nextMonthRows],
+  );
+  const nextMonthTotal = useMemo(() => fromCents(nextMonthExpenses.reduce((sum, e) => sum + toCents(e.value), 0)), [nextMonthExpenses]);
   const [editNextMonthVisible, setEditNextMonthVisible] = useState(false);
   const [selectedNextMonthExpense, setSelectedNextMonthExpense] = useState<Expense | undefined>();
   // iOS não apresenta um Modal enquanto outro está aberto: fecha a lista e só
@@ -481,6 +485,7 @@ export default function HomeScreen() {
       expUtils.planning.invalidate(),
       expUtils.recurrence.list.invalidate(),
       expUtils.bank.getAll.invalidate(),
+      expUtils.card.invalidate(),
     ]);
   const updateNextMonthExp = trpc.expense.update.useMutation({ onSuccess: invalidateNextMonth });
   const deleteNextMonthExp = trpc.expense.delete.useMutation({ onSuccess: invalidateNextMonth });
@@ -1043,49 +1048,23 @@ export default function HomeScreen() {
               <Text style={{ fontSize: 16, fontWeight: '800', color: '#EF4444' }}>R$ {fmt(nextMonthTotal)}</Text>
             </View>
             <ScrollView style={{ paddingHorizontal: 16 }} showsVerticalScrollIndicator={false}>
-              {(() => {
-                const seen = new Set<string>();
-                return [...nextMonthExpenses]
-                  .sort((a, b) => parseFloat(String(b.value)) - parseFloat(String(a.value)))
-                  .filter(exp => {
-                    const key = `${exp.name}||${exp.quantity ?? ''}||${exp.bank ?? ''}`;
-                    if (seen.has(key)) return false;
-                    seen.add(key);
-                    return true;
-                  })
-                  .map(exp => {
-                    const val = parseFloat(String(exp.value));
-                    const asExpense: Expense = {
-                      id: String(exp.id),
-                      name: exp.name,
-                      category: exp.category as Expense['category'],
-                      value: val,
-                      date: exp.date,
-                      month: exp.month,
-                      quantity: exp.quantity ?? undefined,
-                      paid: exp.paid ?? undefined,
-                      bank: exp.bank ?? null,
-                      paymentType: (exp.paymentType as Expense['paymentType']) ?? null,
-                      expenseType: (exp.expenseType as Expense['expenseType']) ?? null,
-                    };
-                    return (
-                      <Pressable key={exp.id} onPress={() => openNextMonthEdit(asExpense)} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 12 }}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground }} numberOfLines={1}>{exp.name}</Text>
-                            <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
-                              {labelMap[exp.category] ?? CATEGORY_LABELS[exp.category] ?? exp.category}
-                              {exp.bank ? ` · ${exp.bank}` : ''}
-                              {exp.quantity ? ` · ${exp.quantity}` : ''}
-                            </Text>
-                          </View>
-                          <Text style={{ fontSize: 15, fontWeight: '700', color: '#EF4444' }}>R$ {fmt(val)}</Text>
-                          <MaterialIcons name="chevron-right" size={16} color={colors.muted} />
-                        </View>
-                      </Pressable>
-                    );
-                  });
-              })()}
+              {nextMonthExpenses.map(exp => (
+                <Pressable key={exp.id} onPress={() => openNextMonthEdit(exp)} style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 12 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground }} numberOfLines={1}>{exp.name}</Text>
+                      <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
+                        {labelMap[exp.category] ?? CATEGORY_LABELS[exp.category] ?? exp.category}
+                        {exp.bank ? ` · ${exp.bank}` : ''}
+                        {exp.quantity ? ` · ${exp.quantity}` : ''}
+                        {exp.paymentType === 'credit' && exp.invoiceMonth ? ` · Fatura de ${getMonthName(exp.invoiceMonth)}` : ''}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 15, fontWeight: '700', color: '#EF4444' }}>R$ {fmt(exp.value)}</Text>
+                    <MaterialIcons name="chevron-right" size={16} color={colors.muted} />
+                  </View>
+                </Pressable>
+              ))}
             </ScrollView>
           </View>
         </View>
@@ -1095,7 +1074,7 @@ export default function HomeScreen() {
       <ExpenseModal
         visible={editNextMonthVisible}
         expense={selectedNextMonthExpense}
-        month={nextMonth}
+        month={selectedNextMonthExpense?.month ?? nextMonth}
         onClose={() => { setEditNextMonthVisible(false); setSelectedNextMonthExpense(undefined); }}
         onSave={async (data) => {
           if (selectedNextMonthExpense) {
